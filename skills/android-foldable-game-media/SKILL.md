@@ -27,6 +27,7 @@ Primero clasifica el objetivo y abre solo las referencias pertinentes:
 | Clon o APK parcheado | Confirmar paquete, versión, ABI, certificado y anclajes; cambiar package ID si va en paralelo | APK firmado/verificado, ambas apps instaladas según intención y el clon abierto |
 | Driver, resolución o rendimiento | Inspeccionar loader y fuente de ese port; cambiar una variable y conservar rollback | Configuración reportada por separado de renderer activo, FPS real, refresco y cuadros generados |
 | Geometría/modelos negros, texturas incorrectas, flicker o corrupción | Clasificar escena y capa; comprobar build exacta, renderer, loader y logs; A/B reversible de una variable | Misma escena antes/después y segunda escena sin regresión; driver activo por separado |
+| Franjas en DOOM Eternal Android (`DM_ETERNAL_ASPECT`) | Confirmar que Android window/surface ya cubren el display; leer el parser de aspecto y sus clamps en la build exacta | Exponer en un clon un ratio derivado de las métricas actuales y pasarlo al renderer antes de inicializar; arrancar en frío. Capturar gameplay, bordes/HUD y tacto; anotar el cambio de FOV horizontal |
 | Video adaptativo o de fondo | Separar tamaño del reproductor de escalado, `MediaSession`, servicio, notificación y permisos | Probar cada tipo de player/modo y salida a segundo plano individualmente |
 | Limpieza de almacenamiento | Medir bytes realmente asignados y clasificar caché, build reproducible, datos, saves y contenido | Rutas/sizes antes y después; no borrar categorías abstractas como “Otros” |
 
@@ -269,3 +270,4 @@ Adjunta el registro resumido con campos de [`references/templates/evidence-recor
 - [Clases de tamaño de ventana Android](https://developer.android.com/develop/adaptive-apps/guides/use-window-size-classes)
 - [Documentación oficial de Morphe Desktop](https://github.com/MorpheApp/morphe-desktop/blob/main/docs/documentation.md)
 - [Patches de Anddea/ReVanced Extended](https://github.com/anddea/revanced-patches)
+- [Caso de DOOM Eternal Android y DM_ETERNAL_ASPECT](../../docs/doom-eternal-magic-v2.md)
