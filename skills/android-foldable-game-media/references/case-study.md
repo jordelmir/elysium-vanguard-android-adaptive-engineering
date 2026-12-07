@@ -252,6 +252,42 @@ El usuario compartió una publicación de redes sociales que afirma que el port 
 
 **Reproducción y rollback:** consulta el [informe científico detallado](../../../docs/god-of-war-ii-armsx2-magic-v2.md) y el [runbook de aspecto PS2](ps2-emulator-aspect-ratio.md). Respalda el XML; usa primero la UI y verifica el esquema de la build; cambia solo el campo; arranca en frío; captura la misma escena; verifica tacto por separado. Restaura el respaldo o elige Auto/4:3 si la deformación no es aceptable. No reutilices índices ni rutas sin comprobarlos.
 
+### Caso 19 — *God of War Collection* en VitaRT/Vulkan (Magic V2): Stretch de cuadro 16:9 con distorsión
+
+**Estado de evidencia:** observación histórica de sesión, no reproducción independiente. El repositorio no conserva APK/biblioteca, hashes, captura ni log que permitan auditar el parche descrito.
+
+**Pregunta:** ¿qué costo tiene llenar el panel interior cuando la imagen fuente conserva una relación 16:9?
+
+**Arquitectura:** el upstream describe una recompilación estática del código PS Vita a C para Android ARM64, con VitaRT y traducción de GXM a Vulkan; no es emulación. Usa el [informe técnico](../../../docs/god-of-war-collection-vitart-magic-v2.md) como registro de observación, no como receta universal.
+
+**Geometría:** el panel interior reportado es 2344×2156 (1.0872:1); la imagen 16:9 es más ancha. Ajustarla sin deformar y usando 2344 píxeles de ancho da unos 1319 píxeles de altura y deja cerca de 419 píxeles libres arriba y abajo. Estirarla a 2344×2156 cubre el panel, pero escala X e Y de forma distinta. Para una fuente 1920×1080, el factor horizontal relativo al vertical es aproximadamente 0.6115. El cuadro fuente no necesariamente se recorta, pero los objetos se deforman. No describas este resultado como imagen sin pérdida, FOV nuevo o aspecto nativo.
+
+**Cambio y resultado reportados:** el borrador afirma que se fijó aspect=16:9 y se sustituyó un rectángulo de letterbox en libvitart.so por el tamaño completo del swapchain. También afirma que el análisis local encontró píxeles activos hasta los cuatro bordes. Sin hashes del binario, diff verificable ni captura conservada, esto permanece como reporte de la sesión y no como resultado reproducido. El offset/bytes solo aplican, si acaso, al binario exacto del experimento; no se deben reutilizar por versión.
+
+**Seguridad y reproducción:** conserva la instalación original, datos, saves y estado privado. Usa el importador oficial con contenido/licencia propios. No traslades estado privado manualmente para superar un conflicto de firma. Trabaja en un clon separado, mide la misma escena, declara Fit/Stretch/FOV y prueba tacto, menú, gameplay y arranque frío. Confirma la arquitectura y versión en [upstream](https://github.com/luisxl15/GOD-OF-WAR-HD-COLLECTION-ANDROID-PORT).
+
+### Caso 20 — *Darkwatch* Android en Magic V2: recompilación estática Xbox y evidencia incompleta
+
+**Estado:** no verificado. El borrador local atribuía pantalla completa a un parche de libmain.so, pero en este repositorio no hay el APK parcheado, un diff/script, hashes comparables ni logs/capturas de runtime. Las dos copias locales inspeccionadas de libmain.so tienen el mismo SHA-256; eso no prueba que exista una versión modificada.
+
+**Arquitectura:** el [upstream](https://github.com/CowKillers/darkwatch-android) identifica un port Android nativo, recompilado estáticamente desde Xbox mediante XboxXBERecomp y presentado con Vulkan. No es XQEmu. La versión del APK usada en la sesión no está identificada.
+
+**Observación reportada:** HONOR Magic V2, panel interior 2344×2156, paquete com.cowkillers.darkwatch; la superficie parecía cubrir el panel y el juego mostraba letterbox. El arreglo y su resultado se afirmaron en el borrador, pero faltan evidencias para confirmarlos.
+
+**Reproducción requerida:** identifica build y hashes; inspecciona el viewport/blit de esa revisión; conserva app, save y datos originales; prueba primero el importador y acceso documentados por el port; aplica un cambio solo a un clon; mide los mismos bordes y escena antes/después; y prueba controles por separado. No cambies permisos globales ni borres/reinstales el original para superar firma. Mantén datos de juego, APKs, bibliotecas extraídas, certificados y capturas protegidas fuera de Git. Consulta el [registro técnico pendiente](../../../docs/darkwatch-android-magic-v2.md).
+
+### Caso 21 — *DOOM Eternal* Android en Magic V2: viewport por ratio nativo
+
+**Pregunta:** ¿cómo quitar las bandas del gameplay en el panel interior `2344×2156` sin recortar el cuadro ni deformar los píxeles cuando `Aspect ratio → Auto` mantiene una salida mínima 4:3?
+
+**Arquitectura y fuente:** port Android de `Desm0nt/doom-eternal-port`, versión observada 0.1.1, checkout `a0ddd9f`. La actividad y la superficie ya ocupaban el panel. El renderer existente acepta `DM_ETERNAL_ASPECT=auto|16:9|4:3|<a>:<b>|<width>` y renderiza con altura base 720. El límite de Auto para esta build no daba el ratio del panel casi cuadrado. La secuencia de logos/créditos seguía letterboxed; se evaluó gameplay después de cargar la escena.
+
+**Cambio:** se añadió solo en el wrapper Android del clon un perfil “Honor Magic V2 (full inner screen)” que envía `586:539`, la razón simplificada de `2344:2156`. A altura 720, el ancho calculado es aproximadamente 783 px; la regla del renderer alinea el target a `784×720`. Se reutilizó `libdm.so`; el clon `org.doometernal.port.magicv2` fue instalado junto al original `org.doometernal.port`. Los datos compartidos no se duplicaron. Android pidió permiso de archivos para el package ID del clon, concedido por el usuario después de explicar su alcance.
+
+**Resultado y evidencia:** una captura local de gameplay midió `2344×2156` y mostró escena/HUD hasta los bordes sin barras negras visibles; el usuario confirmó el resultado. La captura no se publicó por contener imagen del juego. El índice de preferencia del perfil no se volvió a leer después de la sesión, y no se guardó una comparación calibrada de FOV ni una prueba de todos los controles; no los presentes como verificados. El ratio nativo mantiene el FOV vertical, ajusta el FOV horizontal al destino y evita recortar o deformar la imagen renderizada; no conserva el mismo encuadre horizontal que 16:9. La migración de saves, cinemáticas, panel exterior y FPS quedaron fuera del resultado.
+
+**Reproducción y rollback:** consulta el [informe técnico](../../../docs/doom-eternal-magic-v2.md). Redescubre dispositivo y display, verifica parser/clamps de la build, deriva el ratio de la superficie real, expón la opción en un package ID aparte, arranca en frío y confirma gameplay con captura. Para volver atrás, selecciona Auto en el clon o elimina solo el clon; deja intactos el APK original y sus datos.
+
 ### Seguimiento de *Resident Evil 7*: hangs, driver y límites
 
 El perfil histórico RE7 de este informe registraba V38 y un límite configurado de 70. Después se reportaron nuevos estados colgados; el usuario pidió probar el driver Adreno 27 R1, limitar a 120 FPS y mantener una configuración de pantalla de 120 Hz mediante un script de inicio de Termux. También solicitó acceso a todos los núcleos de CPU. El registro del proyecto no contiene el script final, una lectura posterior de `dumpsys display`, el log del renderer asociado al proceso ni una sesión comparativa que demuestre 120 FPS sostenidos o estabilidad. Por ello, conserva el caso V38/70 como histórico y trata 27 R1/120/core policy como experimento posterior que debe volver a identificarse y verificarse antes de reutilizarlo.

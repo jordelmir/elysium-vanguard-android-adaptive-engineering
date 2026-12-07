@@ -27,6 +27,8 @@ Primero clasifica el objetivo y abre solo las referencias pertinentes:
 | Clon o APK parcheado | Confirmar paquete, versión, ABI, certificado y anclajes; cambiar package ID si va en paralelo | APK firmado/verificado, ambas apps instaladas según intención y el clon abierto |
 | Driver, resolución o rendimiento | Inspeccionar loader y fuente de ese port; cambiar una variable y conservar rollback | Configuración reportada por separado de renderer activo, FPS real, refresco y cuadros generados |
 | Geometría/modelos negros, texturas incorrectas, flicker o corrupción | Clasificar escena y capa; comprobar build exacta, renderer, loader y logs; A/B reversible de una variable | Misma escena antes/después y segunda escena sin regresión; driver activo por separado |
+| Franjas en VitaRT/Vulkan (God of War Collection) | Separa Fit del panel y Stretch de la imagen 16:9; mide render target, swapchain y blit; etiqueta la distorsión no uniforme | Caso de campo incompleto: registrar versión/hash, bordes, misma escena y tacto antes de afirmar el fix |
+| Letterbox en Darkwatch Android | Identifica la revisión; upstream usa recompilación estática XboxXBERecomp y Vulkan, no XQEmu; inspecciona el viewport/blit de esa build | No verificado hasta conservar hashes, diff, captura de misma escena y prueba táctil; conserva APK, ISO y saves fuera de Git |
 | Franjas en DOOM Eternal Android (`DM_ETERNAL_ASPECT`) | Confirmar que Android window/surface ya cubren el display; leer el parser de aspecto y sus clamps en la build exacta | Exponer en un clon un ratio derivado de las métricas actuales y pasarlo al renderer antes de inicializar; arrancar en frío. Capturar gameplay, bordes/HUD y tacto; anotar el cambio de FOV horizontal |
 | Video adaptativo o de fondo | Separar tamaño del reproductor de escalado, `MediaSession`, servicio, notificación y permisos | Probar cada tipo de player/modo y salida a segundo plano individualmente |
 | Limpieza de almacenamiento | Medir bytes realmente asignados y clasificar caché, build reproducible, datos, saves y contenido | Rutas/sizes antes y después; no borrar categorías abstractas como “Otros” |
@@ -271,3 +273,7 @@ Adjunta el registro resumido con campos de [`references/templates/evidence-recor
 - [Documentación oficial de Morphe Desktop](https://github.com/MorpheApp/morphe-desktop/blob/main/docs/documentation.md)
 - [Patches de Anddea/ReVanced Extended](https://github.com/anddea/revanced-patches)
 - [Caso de DOOM Eternal Android y DM_ETERNAL_ASPECT](../../docs/doom-eternal-magic-v2.md)
+- [Caso 19: God of War Collection/VitaRT, Stretch con distorsión y evidencia de campo](references/case-study.md)
+- [Informe de God of War Collection en VitaRT](../../docs/god-of-war-collection-vitart-magic-v2.md)
+- [Caso 20: Darkwatch Android, arquitectura correcta y evidencia incompleta](references/case-study.md)
+- [Registro técnico de Darkwatch pendiente de verificar](../../docs/darkwatch-android-magic-v2.md)

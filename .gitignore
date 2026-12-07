@@ -35,3 +35,7 @@ local-capture.png
 local-logcat.txt
 
 __pycache__/
+
+# Local decompilation output from third-party APKs; never publish these trees
+/darkwatch_apk_src/
+/darkwatch_full_src/

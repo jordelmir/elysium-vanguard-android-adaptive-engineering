@@ -2,7 +2,7 @@
 
 Métodos reproducibles para diagnosticar y adaptar juegos, ports y reproductores de video en Android plegables. El equipo de referencia es el HONOR Magic V2, con prioridad en el panel interior desplegado.
 
-El repositorio reúne casos de *Resident Evil 7*, *Halo 2*, *Sekiro*, *Left 4 Dead 2*, *Need for Speed: Most Wanted* (2012), *Just Cause 2*, *PES 6*, *Gears of War* en un port Android derivado de Xenia, *God of War II* en un wrapper ARMSX2/Catonix, *God of War III*, *Zelda: Breath of the Wild Recompiled*, DOOM Mobile, *DOOM Eternal* en un port Android con ratio nativo del renderer, *Dark Souls: Remastered* en un presenter Vulkan nativo, clones de YouTube, un análisis no verificado de una publicación sobre *The Last of Us Remastered* para Android y tareas de USB/almacenamiento. Distingue entre cambios configurados, APKs instalados, comportamiento medido y resultados reportados por el usuario.
+El repositorio reúne casos de *Resident Evil 7*, *Halo 2*, *Sekiro*, *Left 4 Dead 2*, *Need for Speed: Most Wanted* (2012), *Just Cause 2*, *PES 6*, *Gears of War* en un port Android derivado de Xenia, *God of War II* en un wrapper ARMSX2/Catonix, *God of War III*, *Zelda: Breath of the Wild Recompiled*, DOOM Mobile, *DOOM Eternal* en un port Android con ratio nativo del renderer, *Dark Souls: Remastered* en un presenter Vulkan nativo, clones de YouTube, un análisis no verificado de una publicación sobre *The Last of Us Remastered* para Android y tareas de USB/almacenamiento. Distingue entre cambios configurados, APKs instalados, comportamiento medido y resultados reportados por el usuario. También registra una observación de *God of War Collection* en VitaRT, con el costo geométrico de Stretch explícito, y un caso de *Darkwatch Android* cuya arquitectura se corrigió y cuya afirmación de pantalla completa sigue pendiente de verificación.
 
 ## Qué contiene
 
@@ -44,6 +44,8 @@ La adaptación de escala siempre tiene un costo cuando la imagen y el panel tien
 - [Runbook de aspecto para emuladores PS2 Android](skills/android-foldable-game-media/references/ps2-emulator-aspect-ratio.md)
 - [Caso técnico DOOM Mobile en Magic V2](docs/doom-mobile-magic-v2.md)
 - [Caso técnico DOOM Eternal en Magic V2](docs/doom-eternal-magic-v2.md)
+- [God of War Collection en VitaRT: observación de Stretch y límites](docs/god-of-war-collection-vitart-magic-v2.md)
+- [Darkwatch Android: registro técnico pendiente de verificar](docs/darkwatch-android-magic-v2.md)
 - [Diagnóstico reproducible de errores gráficos](docs/diagnostico-de-errores-graficos.md)
 - [Auditor estático de renderer/hooks en APK](tools/audit_android_renderer_apk.py)
 - [Arquitectura y diagnóstico de RE7](docs/arquitectura-y-diagnostico.md)
