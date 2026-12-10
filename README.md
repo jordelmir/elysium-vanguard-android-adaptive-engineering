@@ -2,7 +2,7 @@
 
 Métodos reproducibles para diagnosticar y adaptar juegos, ports y reproductores de video en Android plegables. El equipo de referencia es el HONOR Magic V2, con prioridad en el panel interior desplegado.
 
-El repositorio reúne casos de *Resident Evil 7*, *Halo 2*, *Sekiro*, *Left 4 Dead 2*, *Need for Speed: Most Wanted* (2012), *Just Cause 2*, *PES 6*, *Gears of War* en un port Android derivado de Xenia, *God of War II* en un wrapper ARMSX2/Catonix, *God of War III*, *Zelda: Breath of the Wild Recompiled*, DOOM Mobile, *DOOM Eternal* en un port Android con ratio nativo del renderer, *Dark Souls: Remastered* en un presenter Vulkan nativo, clones de YouTube, un análisis no verificado de una publicación sobre *The Last of Us Remastered* para Android y tareas de USB/almacenamiento. Distingue entre cambios configurados, APKs instalados, comportamiento medido y resultados reportados por el usuario. También registra una observación de *God of War Collection* en VitaRT, con el costo geométrico de Stretch explícito, y un caso de *Darkwatch Android* cuya arquitectura se corrigió y cuya afirmación de pantalla completa sigue pendiente de verificación.
+El repositorio reúne casos de *Resident Evil 7*, *Halo 2*, *Sekiro*, *Left 4 Dead 2*, *Need for Speed: Most Wanted* (2012), *Just Cause 2*, *PES 6*, *Gears of War* en un port Android derivado de Xenia, *God of War II* en un wrapper ARMSX2/Catonix, *God of War III*, *Zelda: Breath of the Wild Recompiled*, DOOM Mobile (aspecto y estéreo SBS por reproyección de profundidad, con fusión reportada en v11 y v12 de mayor disparidad pendiente de evaluación), *DOOM Eternal* en un port Android con ratio nativo del renderer, *Dark Souls: Remastered* en un presenter Vulkan nativo, clones de YouTube, un análisis no verificado de una publicación sobre *The Last of Us Remastered* para Android y tareas de USB/almacenamiento. Distingue entre cambios configurados, APKs instalados, comportamiento medido y resultados reportados por el usuario. También registra una observación de *God of War Collection* en VitaRT, con el costo geométrico de Stretch explícito, y un caso de *Darkwatch Android* cuya arquitectura se corrigió y cuya afirmación de pantalla completa sigue pendiente de verificación.
 
 ## Qué contiene
 
@@ -20,6 +20,7 @@ El repositorio reúne casos de *Resident Evil 7*, *Halo 2*, *Sekiro*, *Left 4 De
 - Una receta específica de DOOM Mobile v0.4.9: ratio dinámico desde `WindowMetrics` para quitar el letterbox 4:3 en el panel interior, con límite de prueba del driver y de FPS.
 - Un caso separado de DOOM Eternal: extender el selector Android para enviar al renderer un ratio calculado desde la superficie interior del Magic V2, sin alterar el motor nativo ni el APK original.
 - Un parche Smali acotado para el caso concreto de RE7; no es un adaptador universal.
+- Un procedimiento de laboratorio para SBS estereoscópico por reproyección de profundidad en DOOM Mobile; es distinto de quitar letterbox o estirar el cuadro.
 
 Los agentes que trabajen en este checkout deben comenzar por [AGENTS.md](AGENTS.md), que enruta automáticamente a la skill y a la matriz apropiadas.
 
@@ -27,7 +28,7 @@ La carpeta [`skills/android-foldable-game-media/`](skills/android-foldable-game-
 
 ## Alcance y derechos
 
-Este repositorio publica documentación y herramientas originales. **No contiene APKs, ISOs, ejecutables de juegos, saves, drivers, `Lossless.dll`, claves de firma ni capturas con contenido protegido.** Cada persona debe usar copias que tenga derecho a modificar y respetar las licencias del juego, el port y las herramientas.
+Este repositorio no guarda APKs ni ejecutables en el historial Git. **No contiene ISOs, datos del juego, saves, drivers, `Lossless.dll`, claves de firma ni capturas con contenido protegido.** Para reproducir el caso DOOM SBS, el APK experimental v12 se distribuye como artefacto de una [Release](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/releases/tag/doom-sbs-v12-2026-12-10), junto con su SHA-256, procedencia y parche de código fuente aplicable al commit upstream indicado. No incluye archivos del juego. Cada persona debe usar copias que tenga derecho a modificar y respetar las licencias del juego, el port y las herramientas.
 
 La adaptación de escala siempre tiene un costo cuando la imagen y el panel tienen relaciones distintas: `Fit` conserva el cuadro completo y deja espacio libre; `Cover` ocupa el área pero recorta; `Stretch` ocupa el área y deforma. El método registra cuál se usó y verifica la entrada táctil por separado.
 
@@ -43,6 +44,7 @@ La adaptación de escala siempre tiene un costo cuando la imagen y el panel tien
 - [Caso de God of War II en ARMSX2/Catonix](docs/god-of-war-ii-armsx2-magic-v2.md)
 - [Runbook de aspecto para emuladores PS2 Android](skills/android-foldable-game-media/references/ps2-emulator-aspect-ratio.md)
 - [Caso técnico DOOM Mobile en Magic V2](docs/doom-mobile-magic-v2.md)
+- [DOOM 2016 SBS en Magic V2 y visor Shinecon: método, perfiles y evidencia](skills/android-foldable-game-media/references/doom-2016-sbs-stereo-magic-v2.md)
 - [Caso técnico DOOM Eternal en Magic V2](docs/doom-eternal-magic-v2.md)
 - [God of War Collection en VitaRT: observación de Stretch y límites](docs/god-of-war-collection-vitart-magic-v2.md)
 - [Darkwatch Android: registro técnico pendiente de verificar](docs/darkwatch-android-magic-v2.md)

@@ -1,6 +1,6 @@
 ---
 name: android-foldable-game-media-adaptation
-description: Use this skill whenever an AI is asked to install, launch, organize game data, diagnose crashes or graphics defects, remove black bars, adapt a game/video to a foldable, create an APK clone, change drivers, tune FPS, add frame generation, or debug touch on Android. It routes native ports, emulators, recompilers, Windows/Linux containers, and video players to the correct layer; preserves original apps/saves; and requires runtime evidence before calling a change successful. Read the case study before reusing any historical setting.
+description: Use this skill whenever an AI is asked to install, launch, organize game data, diagnose crashes or graphics defects, remove black bars, adapt a game/video to a foldable, create an APK clone, change drivers, tune FPS, add frame generation, debug touch, or make two SBS/VR images fuse on Android. It routes native ports, emulators, recompilers, Windows/Linux containers, and video players to the correct layer; preserves original apps/saves; and requires runtime evidence before calling a change successful. Read the matching case study before reusing any historical setting.
 ---
 
 # Adaptación de juegos y video en Android plegables
@@ -30,6 +30,7 @@ Primero clasifica el objetivo y abre solo las referencias pertinentes:
 | Franjas en VitaRT/Vulkan (God of War Collection) | Separa Fit del panel y Stretch de la imagen 16:9; mide render target, swapchain y blit; etiqueta la distorsión no uniforme | Caso de campo incompleto: registrar versión/hash, bordes, misma escena y tacto antes de afirmar el fix |
 | Letterbox en Darkwatch Android | Identifica la revisión; upstream usa recompilación estática XboxXBERecomp y Vulkan, no XQEmu; inspecciona el viewport/blit de esa build | No verificado hasta conservar hashes, diff, captura de misma escena y prueba táctil; conserva APK, ISO y saves fuera de Git |
 | Franjas en DOOM Eternal Android (`DM_ETERNAL_ASPECT`) | Confirmar que Android window/surface ya cubren el display; leer el parser de aspecto y sus clamps en la build exacta | Exponer en un clon un ratio derivado de las métricas actuales y pasarlo al renderer antes de inicializar; arrancar en frío. Capturar gameplay, bordes/HUD y tacto; anotar el cambio de FOV horizontal |
+| Dos imágenes SBS no se fusionan en visor | Sigue [`doom-2016-sbs-stereo-magic-v2.md`](references/doom-2016-sbs-stereo-magic-v2.md); comprueba depth, signo/magnitud de disparity, eye-local history, centros ópticos y máscara por separado | Log del mismo proceso + captura SBS del display activo + confirmación del usuario en el visor. No confundas aspecto completo, captura plana y fusión binocular |
 | Video adaptativo o de fondo | Separar tamaño del reproductor de escalado, `MediaSession`, servicio, notificación y permisos | Probar cada tipo de player/modo y salida a segundo plano individualmente |
 | Limpieza de almacenamiento | Medir bytes realmente asignados y clasificar caché, build reproducible, datos, saves y contenido | Rutas/sizes antes y después; no borrar categorías abstractas como “Otros” |
 
@@ -155,6 +156,14 @@ Al cambiar el idioma, separa los textos del wrapper Android de los recursos del 
 - Mantén las preferencias del clon separadas del original. Si reutilizas una biblioteca nativa precompilada para modificar únicamente el wrapper, registra versión, ABI y hash local; úsala solo si corresponde exactamente a esa build.
 - El caso DOOM Mobile documentado en [`references/case-study.md`](references/case-study.md) llenó el panel en gameplay. La captura mostró 60 en el contador durante un instante; no demuestra 60 sostenidos ni confirma por sí sola qué driver Vulkan fue el activo.
 
+### SBS/VR estereoscópico: distingue imagen, fusión y máscara
+
+Cuando el usuario solicite 3D para un visor SBS, confirma que el renderer produce dos vistas con disparidad dependiente del depth; duplicar una imagen en ambas mitades no crea profundidad. Separa la alineación del centro/IPD, el signo y magnitud de la disparidad, el historial temporal de cada ojo y la forma de la máscara. Si el problema es negro en las esquinas, ajusta la máscara por separado; no aumentes baseline para compensarlo. Consulta [`doom-2016-sbs-stereo-magic-v2.md`](references/doom-2016-sbs-stereo-magic-v2.md) para los casos DOOM v11/v12 y los pasos.
+
+Las capturas del teléfono deben seguir mostrando dos regiones SBS. En dispositivos con varias pantallas SurfaceFlinger, obtiene el ID con `dumpsys SurfaceFlinger --display-id` y pásalo explícitamente a `screencap -p -d`; una captura negra del display equivocado no prueba que Vulkan esté negro. Verifica el render activo con logs/surface y pide al usuario que compruebe la fusión mirando por el visor; documenta esa confirmación como reporte del usuario si no existe medida instrumental. No prometas 6DoF ni geometría oculta en una reproyección 2.5D.
+
+Si el usuario prioriza el relieve por encima de la comodidad, conserva el perfil que ya fusionó como rollback y aumenta la disparidad de forma versionada, sin cambiar a la vez IPD, convergencia, máscara y driver. La fusión binocular continúa siendo el criterio funcional: si la separación vuelve a verse doble, restaura el último perfil fusionado. El v12 DOOM del caso de estudio probó `baseline/cap=80/80 px` frente a `60/60`; ese valor es un experimento de un dispositivo/visor y no un valor predeterminado universal. Anota por separado el render activo, la captura SBS y el reporte perceptual del usuario.
+
 ### 6. Maneja almacenamiento del juego con inventario
 
 Cuando la tarea sea liberar espacio, mide carpetas y tamaños reales antes de borrar. Distingue caché regenerable de datos guardados, partidas, archivos descargados y copia completa del juego. `Borrar caché` no equivale a `Borrar datos`. Para una carpeta de juego que el usuario pidió eliminar, confirma ruta y contenido, conserva una copia si la instrucción no exige borrado definitivo y nunca borres la categoría genérica “Otros” a ciegas. Informa cuánto espacio se liberó realmente y qué archivos se conservaron.
@@ -220,6 +229,10 @@ La verificación debe cubrir la petición concreta:
 - FPS y frametime medidos en gameplay estable; no uses un menú o el valor configurado como prueba.
 - Retorno al perfil anterior posible.
 
+### Publica un APK experimental de un port
+
+Si el usuario solicita compartir un APK derivado, usa una GitHub Release del repositorio autorizado en vez de añadir el binario al historial Git. Verifica paquete, versión, ABI, firma, hash y que no se incluyan ROMFS, ISO/PKG, saves, claves ni contenido del juego. Adjunta el parche o snapshot del código fuente correspondiente al commit base exacto, las licencias/notices aplicables y `PROVENANCE.txt` con hashes SHA-256, tamaño, commit base, script de build y estado de validación. Separa instalación/runtime verificados de la evaluación visual del usuario; nunca llames oficial al build experimental. Revisa que el enlace de descarga y la referencia documental apunten a la Release publicada.
+
 ### Puertas de salida
 
 No marques la tarea como completa solo porque terminó el build, el APK aparece instalado o un valor se guardó. Cierra el flujo únicamente cuando el resultado observable coincida con la petición, o entrega de forma clara qué bloqueo externo impide terminarlo. Para pantalla, abre una escena de gameplay en la pantalla/postura solicitada. Para “abrir el juego”, mantén el proceso vivo y llega a una escena jugable; la pantalla de título, el video de inicio o un launcher no bastan. Para un crash, identifica la señal (PID muerto, tombstone, excepción o error reproducible) antes de afirmar causa.
@@ -264,6 +277,7 @@ Adjunta el registro resumido con campos de [`references/templates/evidence-recor
 - [`Plantilla de informe final`](references/templates/run-report.md)
 - [`Letterbox en ports Xenia/ReX`](references/ports-recompilados-letterbox.md)
 - [`Presenter Vulkan nativo: Dark Souls Remastered en Magic V2`](references/dark-souls-remastered-magic-v2.md)
+- [`DOOM Mobile SBS/3D por reproyección de depth en Magic V2`](references/doom-2016-sbs-stereo-magic-v2.md)
 - [`Relación de aspecto en emuladores PS2 Android`](references/ps2-emulator-aspect-ratio.md)
 - [`Caso de God of War II en ARMSX2/Catonix`](references/case-study.md#caso-18--god-of-war-ii-en-armsx2catonix-aspect-ratio-en-pantalla-interior)
 - [Informe científico completo del caso](../../docs/god-of-war-ii-armsx2-magic-v2.md)

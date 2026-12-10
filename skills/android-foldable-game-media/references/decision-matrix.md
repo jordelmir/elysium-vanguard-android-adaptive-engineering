@@ -11,12 +11,14 @@ Esta referencia permite que un agente elija la capa de inspección antes de modi
 5. **¿La app aparenta cerrarse al arrancar?** Lee PID/actividad a lo largo de la transición, observa si son videos/logos o un menú, y adquiere el crash/log antes de cambiar driver. Solo modifica datos después de validar formato y ruta.
 6. **¿El objetivo es FPS o interpolación?** Registra por separado tope configurado, FPS del motor, frecuencia del panel, FPS generados, frametime, input/latencia y escena.
 7. **¿Se ve un defecto dentro del cuadro?** Separa escena completa negra, modelos/materiales negros, geometría ausente, texturas corruptas y flicker. Compara renderer, driver cargado, shaders/datos y logs en la misma escena; no trates el viewport como causa por defecto.
+8. **¿El objetivo es fusionar SBS en un visor?** Inspecciona la ruta de profundidad y composición por ojo. La proporción de pantalla no corrige la disparidad, y la máscara negra no se corrige aumentando baseline.
 
 ## Matriz por arquitectura
 
 | Tipo de app/port | Qué revisar primero | Ajuste típico que sí corresponde | Evidencia para afirmar éxito | Error común |
 |---|---|---|---|---|
 | Juego Android nativo con código | `Activity`, `WindowMetrics`, `SurfaceView`, parser de ratio, renderer y coordenadas de input | Preferencia de ratio/viewport derivada de la ventana activa | Gameplay renderiza al ratio solicitado; HUD y controles probados | Fijar `wm size` del sistema o modificar flags sin medir superficie |
+| Port nativo Vulkan con reproyección SBS | Depth real del juego, TAA/motion, resolución del compositor, mapeo UV e historial temporal por ojo | Síntesis por ojo y máscara limitadas al APK de prueba; modificar una variable óptica por iteración | Log del proceso informa perfil/valores, captura demuestra dos mitades distintas y usuario confirma fusión en el visor | Duplicar el mismo frame, reutilizar historia entre ojos, llamar 60 px “60 FPS” o considerar una captura plana como prueba de fusión |
 | Recompilación estática / HLE | README y tag de fuente, tamaño de ventana comunicado a HLE, cvars/aspect parser, FOV virtual y escala de HUD | Ratio de salida soportado por esa build; rebuild del wrapper si Auto tiene límites inadecuados | Log del parser más captura de inicio y gameplay en el display correcto | Suponer que la resolución interna 720p es la resolución física final |
 | Presenter Vulkan nativo con letterbox | Bounds de ventana/superficie, rectángulo del blit final, cálculo de aspecto y rectángulo consumido por input | Preferencia por título entre `Fit`, `Cover`, `Stretch` o viewport del motor | Log del mismo proceso, captura del display activo y prueba táctil tras el cambio | Cambiar immersive flags aunque la ventana ya esté completa; estirar y llamarlo FOV adaptado; apilar una copia de fondo |
 | Presenter Xenia/ReX | Defaults del cvar, parser exacto del wrapper, presenter y configuración efectiva | Opción/cvar del presenter; patch de viewport/FOV separado si existe | Cuadro ocupa el destino; clasificación explícita como Fit/Cover/Stretch/FOV; input probado | Copiar variables `XPORT_*` o offsets de otra build |
@@ -112,5 +114,6 @@ Procedimiento, preflight estático del APK y límites del caso DOOM están en la
 - [Informe técnico y evidencia por título](case-study.md)
 - [Letterbox de Gears of War/Xenia-ReX](ports-recompilados-letterbox.md)
 - [Presenter Vulkan nativo de Dark Souls Remastered](dark-souls-remastered-magic-v2.md)
+- [DOOM Mobile SBS/3D: depth reprojection, ajuste de máscara y evidencia del visor](doom-2016-sbs-stereo-magic-v2.md)
 - [Implementación de viewport en RE7](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/arquitectura-y-diagnostico.md)
 - [Fuentes del port DOOM v0.4.9](https://github.com/Desm0nt/doom-port/tree/v0.4.9)
