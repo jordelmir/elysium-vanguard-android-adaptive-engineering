@@ -30,6 +30,8 @@ La carpeta [`skills/android-foldable-game-media/`](skills/android-foldable-game-
 
 Este repositorio no guarda APKs ni ejecutables en el historial Git. **No contiene ISOs, datos del juego, saves, drivers, `Lossless.dll`, claves de firma ni capturas con contenido protegido.** Para reproducir el caso DOOM SBS, el APK experimental v12 se distribuye como artefacto de una [Release](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/releases/tag/doom-sbs-v12-2026-12-10), junto con su SHA-256, procedencia y parche de código fuente aplicable al commit upstream indicado. No incluye archivos del juego. Cada persona debe usar copias que tenga derecho a modificar y respetar las licencias del juego, el port y las herramientas.
 
+Los tres prototipos SBS/VR descritos en esta guía tienen una ficha de uso y evidencia en [`docs/releases/`](docs/releases/). Sus APKs están adjuntas a Releases de GitHub, separadas del historial del repositorio. Son builds experimentales firmadas con clave de depuración; revisa los avisos de firma, compatibilidad, datos propios y límites antes de instalar. Ninguna Release distribuye juegos, ROMFS, ejecutables de PC, claves, partidas ni archivos de instalación comerciales.
+
 La adaptación de escala siempre tiene un costo cuando la imagen y el panel tienen relaciones distintas: `Fit` conserva el cuadro completo y deja espacio libre; `Cover` ocupa el área pero recorta; `Stretch` ocupa el área y deforma. El método registra cuál se usó y verifica la entrada táctil por separado.
 
 ## Documentación
@@ -47,6 +49,7 @@ La adaptación de escala siempre tiene un costo cuando la imagen y el panel tien
 - [Caso técnico DOOM Mobile en Magic V2](docs/doom-mobile-magic-v2.md)
 - [DOOM 2016 SBS en Magic V2 y visor Shinecon: método, perfiles y evidencia](skills/android-foldable-game-media/references/doom-2016-sbs-stereo-magic-v2.md)
 - [Método SBS/VR reproducible para DOOM (2016), DOOM Eternal y RE7](docs/vr-sbs-shinecon-reproducible-method.md)
+- [Guías de usuario y Releases experimentales SBS/VR](docs/releases/README.md)
 - [Caso RE7 SBS 2.5D y ajuste óptico Shinecon](skills/android-foldable-game-media/references/re7-stereo-vr-shinecon-magic-v2.md)
 - [Plantilla de evidencia para ensayos SBS/VR](templates/stereo-evidence.yaml)
 - [Caso técnico DOOM Eternal en Magic V2: viewport y SBS](docs/doom-eternal-magic-v2.md)
