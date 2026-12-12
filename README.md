@@ -2,7 +2,7 @@
 
 Métodos reproducibles para diagnosticar y adaptar juegos, ports y reproductores de video en Android plegables. El equipo de referencia es el HONOR Magic V2, con prioridad en el panel interior desplegado.
 
-El repositorio reúne casos de *Resident Evil 7*, *Halo 2*, *Sekiro*, *Left 4 Dead 2*, *Need for Speed: Most Wanted* (2012), *Just Cause 2*, *PES 6*, *Gears of War* en un port Android derivado de Xenia, *God of War II* en un wrapper ARMSX2/Catonix, *God of War III*, *Zelda: Breath of the Wild Recompiled*, DOOM Mobile (aspecto y estéreo SBS por reproyección de profundidad, con fusión reportada en v11 y v12 de mayor disparidad pendiente de evaluación), *DOOM Eternal* en un port Android con ratio nativo del renderer, *Dark Souls: Remastered* en un presenter Vulkan nativo, clones de YouTube, un análisis no verificado de una publicación sobre *The Last of Us Remastered* para Android y tareas de USB/almacenamiento. Distingue entre cambios configurados, APKs instalados, comportamiento medido y resultados reportados por el usuario. También registra una observación de *God of War Collection* en VitaRT, con el costo geométrico de Stretch explícito, y un caso de *Darkwatch Android* cuya arquitectura se corrigió y cuya afirmación de pantalla completa sigue pendiente de verificación.
+El repositorio reúne casos de *Resident Evil 7*, *Halo 2*, *Sekiro*, *Left 4 Dead 2*, *Need for Speed: Most Wanted* (2012), *Just Cause 2*, *PES 6*, *Gears of War* en un port Android derivado de Xenia, *God of War II* en un wrapper ARMSX2/Catonix, *God of War III*, *Zelda: Breath of the Wild Recompiled*, DOOM Mobile (*DOOM* 2016) con SBS por reproyección de profundidad, *DOOM Eternal* con ajuste nativo de viewport y un prototipo SBS separado, y *Resident Evil 7 Recompiled* con composición SBS 2.5D. La guía distingue la fusión reportada por el usuario del log de SBS activo, y no presenta estos métodos como render estéreo nativo ni como 6DoF. También cubre *Dark Souls: Remastered* en un presenter Vulkan nativo, clones de YouTube, un análisis no verificado de una publicación sobre *The Last of Us Remastered* para Android y tareas de USB/almacenamiento. Distingue entre cambios configurados, APKs instalados, comportamiento medido y resultados reportados por el usuario. También registra una observación de *God of War Collection* en VitaRT, con el costo geométrico de Stretch explícito, y un caso de *Darkwatch Android* cuya arquitectura se corrigió y cuya afirmación de pantalla completa sigue pendiente de verificación.
 
 ## Qué contiene
 
@@ -20,7 +20,7 @@ El repositorio reúne casos de *Resident Evil 7*, *Halo 2*, *Sekiro*, *Left 4 De
 - Una receta específica de DOOM Mobile v0.4.9: ratio dinámico desde `WindowMetrics` para quitar el letterbox 4:3 en el panel interior, con límite de prueba del driver y de FPS.
 - Un caso separado de DOOM Eternal: extender el selector Android para enviar al renderer un ratio calculado desde la superficie interior del Magic V2, sin alterar el motor nativo ni el APK original.
 - Un parche Smali acotado para el caso concreto de RE7; no es un adaptador universal.
-- Un procedimiento de laboratorio para SBS estereoscópico por reproyección de profundidad en DOOM Mobile; es distinto de quitar letterbox o estirar el cuadro.
+- Un procedimiento de laboratorio transversal para SBS 2.5D en DOOM (2016), DOOM Eternal y RE7: asociación color-depth, signo por ojo, temporalidad, máscara, alineación óptica, log de runtime y prueba física con Shinecon. No lo confunde con estéreo geométrico de dos cámaras.
 
 Los agentes que trabajen en este checkout deben comenzar por [AGENTS.md](AGENTS.md), que enruta automáticamente a la skill y a la matriz apropiadas.
 
@@ -39,13 +39,17 @@ La adaptación de escala siempre tiene un costo cuando la imagen y el panel tien
 - [Matriz de decisión por arquitectura](skills/android-foldable-game-media/references/decision-matrix.md)
 - [Registro YAML de evidencia](templates/evidence-record.yaml)
 - [Plantilla de informe de sesión](templates/run-report.md)
+- [Plantilla de evidencia de estéreo SBS/VR](templates/stereo-evidence.yaml)
 - [Guía de letterbox en ports Xenia/ReX](docs/ports-recompilados-letterbox.md)
 - [Caso de Dark Souls Remastered en el presenter Vulkan del Magic V2](docs/dark-souls-remastered-magic-v2.md)
 - [Caso de God of War II en ARMSX2/Catonix](docs/god-of-war-ii-armsx2-magic-v2.md)
 - [Runbook de aspecto para emuladores PS2 Android](skills/android-foldable-game-media/references/ps2-emulator-aspect-ratio.md)
 - [Caso técnico DOOM Mobile en Magic V2](docs/doom-mobile-magic-v2.md)
 - [DOOM 2016 SBS en Magic V2 y visor Shinecon: método, perfiles y evidencia](skills/android-foldable-game-media/references/doom-2016-sbs-stereo-magic-v2.md)
-- [Caso técnico DOOM Eternal en Magic V2](docs/doom-eternal-magic-v2.md)
+- [Método SBS/VR reproducible para DOOM (2016), DOOM Eternal y RE7](docs/vr-sbs-shinecon-reproducible-method.md)
+- [Caso RE7 SBS 2.5D y ajuste óptico Shinecon](skills/android-foldable-game-media/references/re7-stereo-vr-shinecon-magic-v2.md)
+- [Plantilla de evidencia para ensayos SBS/VR](templates/stereo-evidence.yaml)
+- [Caso técnico DOOM Eternal en Magic V2: viewport y SBS](docs/doom-eternal-magic-v2.md)
 - [God of War Collection en VitaRT: observación de Stretch y límites](docs/god-of-war-collection-vitart-magic-v2.md)
 - [Darkwatch Android: registro técnico pendiente de verificar](docs/darkwatch-android-magic-v2.md)
 - [Diagnóstico reproducible de errores gráficos](docs/diagnostico-de-errores-graficos.md)

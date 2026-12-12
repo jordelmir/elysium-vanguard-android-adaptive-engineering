@@ -2,7 +2,7 @@
 
 ## Resumen
 
-Este caso registra cómo adaptar el gameplay de un clon de DOOM Eternal al panel interior desplegado del HONOR Magic V2 sin resolver las franjas con un recorte tipo `Cover` o un `Stretch` arbitrario. El método usa una capacidad que ya existe en el renderer del port: aceptar una relación de aspecto explícita mediante `DM_ETERNAL_ASPECT`. El cambio de esta prueba fue exponer un perfil para el Magic V2 en la interfaz Android del clon; no se modificó la biblioteca nativa del juego.
+Este caso registra cómo adaptar el gameplay de un clon de DOOM Eternal al panel interior desplegado del HONOR Magic V2 sin resolver las franjas con un recorte tipo `Cover` o un `Stretch` arbitrario. El método usa una capacidad que ya existe en el renderer del port: aceptar una relación de aspecto explícita mediante `DM_ETERNAL_ASPECT`. El cambio de esta prueba de aspecto fue exponer un perfil para el Magic V2 en la interfaz Android del clon; no se modificó la biblioteca nativa del juego. El prototipo SBS experimental, descrito en una sección separada más abajo, sí toca presenter y shaders nativos.
 
 **Resultado observado:** el usuario confirmó que se había logrado y una captura local de gameplay midió `2344×2156`, con imagen del juego y HUD hasta los bordes y sin bandas negras visibles. Esa captura no se publica porque contiene imagen protegida del juego. El índice de la opción guardada no se leyó después del arranque; por tanto, se confirma el gameplay completo en el clon, pero la captura no aísla por sí sola qué preferencia produjo el encuadre. No se guardó una comparación calibrada de FOV entre cámaras ni se verificó la respuesta de cada control físico.
 
@@ -100,6 +100,24 @@ Comprueba las dimensiones del PNG y el display activo antes de analizar los bord
 | FPS/driver/rendimiento | Fuera del alcance; no se afirma mejora |
 
 El resultado debe volver a comprobarse en cada build y dispositivo. Una opción en la UI no prueba por sí sola que el renderer la haya leído; una captura de gameplay sí confirma el encuadre de esa escena, no el comportamiento de todas las cinemáticas ni la persistencia tras futuras actualizaciones.
+
+## SBS estereoscópico experimental 2.5D
+
+El ajuste de aspecto de este informe y el estéreo SBS son funciones separadas. En una rama experimental local basada en el checkout upstream a0ddd9f, se añadió un compositor compute Vulkan al presenter final. etr_vkn_rec_targets registra attachments de color/depth de los passes; antes de presentar, el port prefiere el depth de la imagen de color exacta y, si no existe, busca un candidato con error de aspecto logarítmico menor o igual a 0.10. Si no encuentra depth sampleable, conserva presentación 2D. El shader dm/android/shaders/stereo_sbs.comp calcula disparity desde depth y escribe las dos mitades SBS. Es reproyección 2.5D desde una sola cámara, no dos cámaras geométricas.
+
+El código local ofrece estos perfiles de compilación:
+
+| Perfil | Baseline | Focus | Cap | Package ID experimental |
+|---|---:|---:|---:|---|
+| SBS | 60 px | 60 unidades de juego | 60 px | org.doometernal.port.magicv2stereo |
+| 3D | 120 px | 90 unidades de juego | 120 px | org.doometernal.port.magicv2stereo3d |
+| 3D MAX | 180 px | 120 unidades de juego | 180 px | org.doometernal.port.magicv2stereo3dmax |
+
+Son macros de compilación con límites propios del prototipo; no son perfiles certificados de comodidad ni presets para otros juegos. El eye swap y reverse-Z pueden configurarse por entorno. El shader aplica signos opuestos a cada ojo. El fallo de setup o la falta de depth debe continuar por el path 2D, no presentar memoria sin inicializar.
+
+**Evidencia:** Package Manager mostró instaladas las variantes SBS, 3D y 3D MAX junto al original. El usuario comunicó que la salida se fusionaba en el visor y que el último perfil aumentó el relieve. En la revisión documental de 2026-12-11, el árbol source estaba en una rama experimental con cambios sin commit; no se recuperó un log runtime que identificara cuál de los tres package IDs correspondía a esa última observación. Por eso el resultado perceptual se clasifica como reportado por el usuario y los parámetros de la tabla como perfiles presentes en código, no como perfil final activo demostrado. La adaptación de aspecto 586:539 descrita arriba no acredita SBS.
+
+Para reproducir el método común, calibrar el visor y llenar el registro, sigue el [runbook SBS/VR Shinecon](vr-sbs-shinecon-reproducible-method.md). Los cambios del compositor y el build helper observados en el árbol local no se incluyen en el commit upstream ni en este repositorio de documentación.
 
 ## Fuentes
 

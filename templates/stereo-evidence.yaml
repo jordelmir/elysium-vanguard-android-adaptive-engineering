@@ -1,0 +1,75 @@
+# Registro de un experimento SBS/VR. Sustituye solo campos observados.
+schema_version: 1
+session:
+  date: "YYYY-MM-DD"
+  game: ""
+  objective: ""
+  user_visual_report: ""
+device:
+  model: ""
+  android_version: ""
+  soc_gpu: ""
+  posture_orientation: ""
+  active_display_id_local_only: ""
+  active_surface_px: ""
+visor:
+  model_generation: ""
+  mechanical_adjustment_state: ""
+  user_normal_viewing_distance: ""
+app:
+  original_package: ""
+  experimental_package: ""
+  version_code: ""
+  signing_identity_matches_previous_clone: "yes | no | unknown"
+  source_repository: ""
+  source_commit_base: ""
+  local_patch_published: "yes | no | n/a"
+stereo:
+  method: "native_two_camera | depth_reprojection_2_5d | duplicated_mono | unknown"
+  compositor_location: ""
+  color_source_px: ""
+  depth_source_px: ""
+  color_depth_same_frame_proven: "yes | no | unknown"
+  depth_convention: "normal_z | reverse_z | unknown"
+  output_sbs_px: ""
+  eye_order: "left_right | right_left | unknown"
+  baseline_px: ""
+  disparity_cap_px: ""
+  focus_units: ""
+  software_alignment_px: ""
+  alignment_sign_convention: ""
+  mask_aperture: ""
+  sharpening: ""
+  profile_name: ""
+runtime:
+  same_process_log_path_local_only: ""
+  compositor_active_log: "yes | no | unknown"
+  valid_depth_log: "yes | no | unknown"
+  fallback_used: "yes | no | unknown"
+  active_renderer_driver: ""
+  fps_scene: ""
+  fps_observation_window_seconds: ""
+  frametime_ms_percentiles: ""
+perceptual_check:
+  scene: ""
+  phone_screenshot_has_two_sbs_regions: "yes | no | unknown"
+  user_tested_inside_visor: "yes | no | unknown"
+  binocular_fusion_user_report: "yes | no | unknown"
+  duplicate_or_ghosting_report: ""
+  hardware_dial_at_limit: "yes | no | unknown"
+  optical_adjustment_steps_px: ""
+  comfort_or_fatigue_instrumented: "yes | no | unknown"
+regression:
+  startup_survives: "yes | no | unknown"
+  gameplay_survives: "yes | no | unknown"
+  second_scene_checked: "yes | no | unknown"
+  touch_tested_separately: "yes | no | unknown"
+  rollback_profile: ""
+conclusion:
+  evidence_state: "configured | installed | runtime_verified | user_reported | pending"
+  verified_claims: []
+  user_reported_claims: []
+  unverified_claims: []
+privacy_review:
+  no_apk_game_assets_saves_or_private_logs_committed: true
+  no_protected_gameplay_screenshots_committed: true
