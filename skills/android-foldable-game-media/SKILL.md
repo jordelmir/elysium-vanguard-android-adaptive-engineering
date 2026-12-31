@@ -1,5 +1,5 @@
 ---
-name: android-foldable-game-media-adaptation
+name: android-foldable-game-media
 description: Use this skill whenever an AI is asked to install, launch, organize game data, diagnose crashes or graphics defects, remove black bars, adapt a game/video to a foldable, create an APK clone, change drivers, tune FPS, add frame generation, debug touch, or make two SBS/VR images fuse on Android. It routes native ports, emulators, recompilers, Windows/Linux containers, and video players to the correct layer; preserves original apps/saves; and requires runtime evidence before calling a change successful. Read the matching case study before reusing any historical setting.
 ---
 
@@ -30,7 +30,7 @@ Primero clasifica el objetivo y abre solo las referencias pertinentes:
 | Franjas en VitaRT/Vulkan (God of War Collection) | Separa Fit del panel y Stretch de la imagen 16:9; mide render target, swapchain y blit; etiqueta la distorsión no uniforme | Caso de campo incompleto: registrar versión/hash, bordes, misma escena y tacto antes de afirmar el fix |
 | Letterbox en Darkwatch Android | Identifica la revisión; upstream usa recompilación estática XboxXBERecomp y Vulkan, no XQEmu; inspecciona el viewport/blit de esa build | No verificado hasta conservar hashes, diff, captura de misma escena y prueba táctil; conserva APK, ISO y saves fuera de Git |
 | Franjas en DOOM Eternal Android (`DM_ETERNAL_ASPECT`) | Confirmar que Android window/surface ya cubren el display; leer el parser de aspecto y sus clamps en la build exacta | Exponer en un clon un ratio derivado de las métricas actuales y pasarlo al renderer antes de inicializar; arrancar en frío. Capturar gameplay, bordes/HUD y tacto; anotar el cambio de FOV horizontal |
-| Dos imágenes SBS no se fusionan en visor | Lee primero [método SBS/VR Shinecon](../../docs/vr-sbs-shinecon-reproducible-method.md) y el caso del juego: [DOOM Mobile](references/doom-2016-sbs-stereo-magic-v2.md), [DOOM Eternal](../../docs/doom-eternal-magic-v2.md) o [RE7](references/re7-stereo-vr-shinecon-magic-v2.md). Comprueba asociación color-depth, eye order, signo, temporal history, centro óptico y máscara por separado | Log del mismo proceso + captura SBS del display activo + confirmación física del usuario. No confundas aspecto completo, captura plana y fusión binocular |
+| Dos imágenes SBS no se fusionan en visor | Lee primero [método SBS/VR Shinecon](references/vr-sbs-shinecon-reproducible-method.md) y el caso del juego: [DOOM Mobile](references/doom-2016-sbs-stereo-magic-v2.md), [DOOM Eternal](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/doom-eternal-magic-v2.md) o [RE7](references/re7-stereo-vr-shinecon-magic-v2.md). Comprueba asociación color-depth, eye order, signo, temporal history, centro óptico y máscara por separado | Log del mismo proceso + captura SBS del display activo + confirmación física del usuario. No confundas aspecto completo, captura plana y fusión binocular |
 | Video adaptativo o de fondo | Separar tamaño del reproductor de escalado, `MediaSession`, servicio, notificación y permisos | Probar cada tipo de player/modo y salida a segundo plano individualmente |
 | Limpieza de almacenamiento | Medir bytes realmente asignados y clasificar caché, build reproducible, datos, saves y contenido | Rutas/sizes antes y después; no borrar categorías abstractas como “Otros” |
 
@@ -158,11 +158,11 @@ Al cambiar el idioma, separa los textos del wrapper Android de los recursos del 
 
 ### SBS/VR estereoscópico: distingue imagen, fusión y máscara
 
-Cuando el usuario solicite 3D para un visor SBS, confirma que el renderer produce dos vistas con disparidad dependiente del depth; duplicar una imagen en ambas mitades no crea profundidad. Primero lee el [método reproducible transversal](../../docs/vr-sbs-shinecon-reproducible-method.md), luego revisa el caso exacto: [DOOM Mobile v11/v12](references/doom-2016-sbs-stereo-magic-v2.md), [DOOM Eternal](../../docs/doom-eternal-magic-v2.md) o [RE7](references/re7-stereo-vr-shinecon-magic-v2.md). Separa asociación de color/depth, eye order, signo/magnitud de la disparidad, historial temporal, centro óptico y máscara. Si el problema es negro en las esquinas, ajusta la máscara por separado; no aumentes baseline para compensarlo.
+Cuando el usuario solicite 3D para un visor SBS, confirma que el renderer produce dos vistas con disparidad dependiente del depth; duplicar una imagen en ambas mitades no crea profundidad. Primero lee el [método reproducible transversal](references/vr-sbs-shinecon-reproducible-method.md), luego revisa el caso exacto: [DOOM Mobile v11/v12](references/doom-2016-sbs-stereo-magic-v2.md), [DOOM Eternal](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/doom-eternal-magic-v2.md) o [RE7](references/re7-stereo-vr-shinecon-magic-v2.md). Separa asociación de color/depth, eye order, signo/magnitud de la disparidad, historial temporal, centro óptico y máscara. Si el problema es negro en las esquinas, ajusta la máscara por separado; no aumentes baseline para compensarlo.
 
 Las capturas del teléfono deben seguir mostrando dos regiones SBS. En dispositivos con varias pantallas SurfaceFlinger, obtiene el ID con `dumpsys SurfaceFlinger --display-id` y pásalo explícitamente a `screencap -p -d`; una captura negra del display equivocado no prueba que Vulkan esté negro. Verifica el render activo con logs/surface y pide al usuario que compruebe la fusión mirando por el visor; documenta esa confirmación como reporte del usuario si no existe medida instrumental. No prometas 6DoF ni geometría oculta en una reproyección 2.5D.
 
-Si el usuario prioriza el relieve, conserva como rollback el perfil de esa build que ya fusionó. Cambia una variable a la vez: eye order/signo, baseline/cap, foco, alignment, máscara y sharpening son controles diferentes. La fusión binocular sigue siendo el criterio funcional; si reaparece doble imagen, restaura el último perfil que fusionó. Los perfiles 60/60, 80/80, 120/120 y 180/180 documentados pertenecen a builds concretas; ninguno es un valor universal. Anota por separado renderer activo, captura SBS, FPS y reporte perceptual del usuario. Usa [stereo-evidence.yaml](../../templates/stereo-evidence.yaml) para registrar cada iteración.
+Si el usuario prioriza el relieve, conserva como rollback el perfil de esa build que ya fusionó. Cambia una variable a la vez: eye order/signo, baseline/cap, foco, alignment, máscara y sharpening son controles diferentes. La fusión binocular sigue siendo el criterio funcional; si reaparece doble imagen, restaura el último perfil que fusionó. Los perfiles 60/60, 80/80, 120/120 y 180/180 documentados pertenecen a builds concretas; ninguno es un valor universal. Anota por separado renderer activo, captura SBS, FPS y reporte perceptual del usuario. Usa [stereo-evidence.yaml](references/templates/stereo-evidence.yaml) para registrar cada iteración.
 
 ### Creación de APK y reparación del render
 
@@ -293,14 +293,14 @@ Adjunta el registro resumido con campos de [`references/templates/evidence-recor
 - [`DOOM Mobile SBS/3D por reproyección de depth en Magic V2`](references/doom-2016-sbs-stereo-magic-v2.md)
 - [`Relación de aspecto en emuladores PS2 Android`](references/ps2-emulator-aspect-ratio.md)
 - [`Caso de God of War II en ARMSX2/Catonix`](references/case-study.md#caso-18--god-of-war-ii-en-armsx2catonix-aspect-ratio-en-pantalla-interior)
-- [Informe científico completo del caso](../../docs/god-of-war-ii-armsx2-magic-v2.md)
+- [Informe científico completo del caso](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/god-of-war-ii-armsx2-magic-v2.md)
 - [README del proyecto](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/README.md)
 - [Guía Android para apps fold-aware](https://developer.android.com/develop/adaptive-apps/guides/foldables/make-your-app-fold-aware)
 - [Clases de tamaño de ventana Android](https://developer.android.com/develop/adaptive-apps/guides/use-window-size-classes)
 - [Documentación oficial de Morphe Desktop](https://github.com/MorpheApp/morphe-desktop/blob/main/docs/documentation.md)
 - [Patches de Anddea/ReVanced Extended](https://github.com/anddea/revanced-patches)
-- [Caso de DOOM Eternal Android y DM_ETERNAL_ASPECT](../../docs/doom-eternal-magic-v2.md)
+- [Caso de DOOM Eternal Android y DM_ETERNAL_ASPECT](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/doom-eternal-magic-v2.md)
 - [Caso 19: God of War Collection/VitaRT, Stretch con distorsión y evidencia de campo](references/case-study.md)
-- [Informe de God of War Collection en VitaRT](../../docs/god-of-war-collection-vitart-magic-v2.md)
+- [Informe de God of War Collection en VitaRT](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/god-of-war-collection-vitart-magic-v2.md)
 - [Caso 20: Darkwatch Android, arquitectura correcta y evidencia incompleta](references/case-study.md)
-- [Registro técnico de Darkwatch pendiente de verificar](../../docs/darkwatch-android-magic-v2.md)
+- [Registro técnico de Darkwatch pendiente de verificar](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/darkwatch-android-magic-v2.md)

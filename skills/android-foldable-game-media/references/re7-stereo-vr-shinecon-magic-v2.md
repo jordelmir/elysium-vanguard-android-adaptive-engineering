@@ -46,7 +46,7 @@ La apertura de máscara puede reducir negro en esquinas, pero no debe usarse par
 
 ## Reproducción y evidencia
 
-1. Revisa el [método SBS transversal](../../../docs/vr-sbs-shinecon-reproducible-method.md), el commit real y los diffs locales del checkout autorizado.
+1. Revisa el [método SBS transversal](vr-sbs-shinecon-reproducible-method.md), el commit real y los diffs locales del checkout autorizado.
 2. Guarda el APK original, datos, saves y preferencias. Instala el clon con su firma existente; no borres datos para cambiar el package.
 3. Abre una escena 2D de control, guarda una captura y confirma que la app llega a gameplay antes de activar SBS.
 4. Habilita SBS en el clon; confirma en el log del mismo PID full-frame depth SBS active y SBS pair composed at final Present. Comprueba dimensiones y el depth que realmente se usa.

@@ -33,7 +33,7 @@ Requiere `glslangValidator` y `spirv-val`. Usa el target del proyecto, no el val
 
 Verifica el mismo punto y otra escena con materiales y animación distintos. Comprueba menú, cinemática, gameplay, HUD, tacto y tiempo de cuadro. Una caché nueva puede aumentar el tiempo inicial de compilación; no borres todas las cachés ni las partidas para diagnosticar. Si hay que invalidar caché, identifica la ruta específica, respáldala y compara arranque frío y caliente. Conserva la build anterior y documenta qué quedó sin comprobar.
 
-Registra commit, diff, variantes, comandos, resultado de compilación, estado runtime y reporte físico por separado. Una validación SPIR-V comprueba estructura del módulo, no calidad visual ni compatibilidad del driver. Consulta también el [diagnóstico gráfico](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/diagnostico-de-errores-graficos.md) y la [guía de creación de APK y estéreo](creacion-apk-y-estereo.md).
+Registra commit, diff, variantes, comandos, resultado de compilación, estado runtime y reporte físico por separado. Una validación SPIR-V comprueba estructura del módulo, no calidad visual ni compatibilidad del driver. Consulta también el [diagnóstico gráfico](diagnostico-de-errores-graficos.md) y la [guía de creación de APK y estéreo](creacion-apk-y-estereo.md).
 
 ## Captura local de evidencia
 

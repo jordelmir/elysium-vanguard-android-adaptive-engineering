@@ -253,7 +253,7 @@ El usuario compartió una publicación de redes sociales que afirma que el port 
 
 **Calidad de evidencia y límites:** se leyó configuración antes/después, se comprobó un arranque frío, se revisó una captura final y existe confirmación del usuario. Baseline y captura final no eran exactamente la misma escena tras reiniciar el launcher, por lo que no es A/B fotométrico de cuadro idéntico. No se probó el tacto, FPS, driver o rendimiento. El espejo externo `/storage/emulated/0/Android/data/com.catonix.gow2/files/armsx2-settings.json` aún mostraba `aspectRatio=1`; se observó la preferencia interna como primaria y no se probó pérdida/recuperación del archivo, borrado de datos o reinstalación. El APK era un wrapper personalizado y no quedó establecida su procedencia binaria exacta desde upstream.
 
-**Reproducción y rollback:** consulta el [informe científico detallado](../../../docs/god-of-war-ii-armsx2-magic-v2.md) y el [runbook de aspecto PS2](ps2-emulator-aspect-ratio.md). Respalda el XML; usa primero la UI y verifica el esquema de la build; cambia solo el campo; arranca en frío; captura la misma escena; verifica tacto por separado. Restaura el respaldo o elige Auto/4:3 si la deformación no es aceptable. No reutilices índices ni rutas sin comprobarlos.
+**Reproducción y rollback:** consulta el [informe científico detallado](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/god-of-war-ii-armsx2-magic-v2.md) y el [runbook de aspecto PS2](ps2-emulator-aspect-ratio.md). Respalda el XML; usa primero la UI y verifica el esquema de la build; cambia solo el campo; arranca en frío; captura la misma escena; verifica tacto por separado. Restaura el respaldo o elige Auto/4:3 si la deformación no es aceptable. No reutilices índices ni rutas sin comprobarlos.
 
 ### Caso 19 — *God of War Collection* en VitaRT/Vulkan (Magic V2): Stretch de cuadro 16:9 con distorsión
 
@@ -261,7 +261,7 @@ El usuario compartió una publicación de redes sociales que afirma que el port 
 
 **Pregunta:** ¿qué costo tiene llenar el panel interior cuando la imagen fuente conserva una relación 16:9?
 
-**Arquitectura:** el upstream describe una recompilación estática del código PS Vita a C para Android ARM64, con VitaRT y traducción de GXM a Vulkan; no es emulación. Usa el [informe técnico](../../../docs/god-of-war-collection-vitart-magic-v2.md) como registro de observación, no como receta universal.
+**Arquitectura:** el upstream describe una recompilación estática del código PS Vita a C para Android ARM64, con VitaRT y traducción de GXM a Vulkan; no es emulación. Usa el [informe técnico](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/god-of-war-collection-vitart-magic-v2.md) como registro de observación, no como receta universal.
 
 **Geometría:** el panel interior reportado es 2344×2156 (1.0872:1); la imagen 16:9 es más ancha. Ajustarla sin deformar y usando 2344 píxeles de ancho da unos 1319 píxeles de altura y deja cerca de 419 píxeles libres arriba y abajo. Estirarla a 2344×2156 cubre el panel, pero escala X e Y de forma distinta. Para una fuente 1920×1080, el factor horizontal relativo al vertical es aproximadamente 0.6115. El cuadro fuente no necesariamente se recorta, pero los objetos se deforman. No describas este resultado como imagen sin pérdida, FOV nuevo o aspecto nativo.
 
@@ -277,7 +277,7 @@ El usuario compartió una publicación de redes sociales que afirma que el port 
 
 **Observación reportada:** HONOR Magic V2, panel interior 2344×2156, paquete com.cowkillers.darkwatch; la superficie parecía cubrir el panel y el juego mostraba letterbox. El arreglo y su resultado se afirmaron en el borrador, pero faltan evidencias para confirmarlos.
 
-**Reproducción requerida:** identifica build y hashes; inspecciona el viewport/blit de esa revisión; conserva app, save y datos originales; prueba primero el importador y acceso documentados por el port; aplica un cambio solo a un clon; mide los mismos bordes y escena antes/después; y prueba controles por separado. No cambies permisos globales ni borres/reinstales el original para superar firma. Mantén datos de juego, APKs, bibliotecas extraídas, certificados y capturas protegidas fuera de Git. Consulta el [registro técnico pendiente](../../../docs/darkwatch-android-magic-v2.md).
+**Reproducción requerida:** identifica build y hashes; inspecciona el viewport/blit de esa revisión; conserva app, save y datos originales; prueba primero el importador y acceso documentados por el port; aplica un cambio solo a un clon; mide los mismos bordes y escena antes/después; y prueba controles por separado. No cambies permisos globales ni borres/reinstales el original para superar firma. Mantén datos de juego, APKs, bibliotecas extraídas, certificados y capturas protegidas fuera de Git. Consulta el [registro técnico pendiente](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/darkwatch-android-magic-v2.md).
 
 ### Caso 21 — *DOOM Eternal* Android en Magic V2: viewport por ratio nativo
 
@@ -289,7 +289,7 @@ El usuario compartió una publicación de redes sociales que afirma que el port 
 
 **Resultado y evidencia:** una captura local de gameplay midió `2344×2156` y mostró escena/HUD hasta los bordes sin barras negras visibles; el usuario confirmó el resultado. La captura no se publicó por contener imagen del juego. El índice de preferencia del perfil no se volvió a leer después de la sesión, y no se guardó una comparación calibrada de FOV ni una prueba de todos los controles; no los presentes como verificados. El ratio nativo mantiene el FOV vertical, ajusta el FOV horizontal al destino y evita recortar o deformar la imagen renderizada; no conserva el mismo encuadre horizontal que 16:9. La migración de saves, cinemáticas, panel exterior y FPS quedaron fuera del resultado.
 
-**Reproducción y rollback:** consulta el [informe técnico](../../../docs/doom-eternal-magic-v2.md). Redescubre dispositivo y display, verifica parser/clamps de la build, deriva el ratio de la superficie real, expón la opción en un package ID aparte, arranca en frío y confirma gameplay con captura. Para volver atrás, selecciona Auto en el clon o elimina solo el clon; deja intactos el APK original y sus datos.
+**Reproducción y rollback:** consulta el [informe técnico](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/doom-eternal-magic-v2.md). Redescubre dispositivo y display, verifica parser/clamps de la build, deriva el ratio de la superficie real, expón la opción en un package ID aparte, arranca en frío y confirma gameplay con captura. Para volver atrás, selecciona Auto en el clon o elimina solo el clon; deja intactos el APK original y sus datos.
 
 ### Caso 22 — DOOM Mobile 0.5.8: estéreo SBS 2.5D en visor Shinecon
 
@@ -313,7 +313,7 @@ El usuario compartió una publicación de redes sociales que afirma que el port 
 
 **Runtime observado:** runtime.log mostró salida 1920×1080, depth 1280×720, baseline efectivo 38 px, foco 60, cap 23 px, alignment -2 px, sharpening 0.35 y mode=mono al componer SBS en el Present final. Gameplay registró lecturas puntuales de aproximadamente 28–35 FPS en ese tramo; no son media estable ni prueban 60/120 FPS. Más tarde, el usuario reportó que el resultado del visor era hermoso, tridimensional e inmersivo. La validación perceptual sigue siendo reporte del usuario, distinta del log técnico.
 
-**Límites y reproducción:** no se midieron disparity real por objeto, distancia entre lentes, IPD, confort ni tolerancia ocular. El método no crea geometría oculta o 6DoF y puede exhibir huecos/ghosting. Sigue el [caso RE7 Shinecon](re7-stereo-vr-shinecon-magic-v2.md) y el [runbook SBS transversal](../../../docs/vr-sbs-shinecon-reproducible-method.md). Conserva el APK original, saves, preferencias y fallback 2D; no reconstruyas el APK desde el upstream limpio esperando que contenga el diff local.
+**Límites y reproducción:** no se midieron disparity real por objeto, distancia entre lentes, IPD, confort ni tolerancia ocular. El método no crea geometría oculta o 6DoF y puede exhibir huecos/ghosting. Sigue el [caso RE7 Shinecon](re7-stereo-vr-shinecon-magic-v2.md) y el [runbook SBS transversal](vr-sbs-shinecon-reproducible-method.md). Conserva el APK original, saves, preferencias y fallback 2D; no reconstruyas el APK desde el upstream limpio esperando que contenga el diff local.
 
 ### Seguimiento de *Resident Evil 7*: hangs, driver y límites
 

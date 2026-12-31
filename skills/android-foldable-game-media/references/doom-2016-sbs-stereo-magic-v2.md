@@ -168,6 +168,6 @@ La captura del display landscape `2376×1060` mostró el ajuste de brillo del ju
 
 - [Repositorio upstream DOOM Mobile](https://github.com/Desm0nt/doom-port).
 - El source checkout experimental conserva el diario de implementación local; sus diffs no se incluyen en este repo ni se publicaron en upstream. No se ofrece una URL falsa al artefacto privado.
-- [Caso anterior DOOM Mobile v0.4.9 y ratio del panel](../../../docs/doom-mobile-magic-v2.md) — adaptación de aspecto, distinta del compositor SBS.
+- [Caso anterior DOOM Mobile v0.4.9 y ratio del panel](doom-mobile-magic-v2.md) — adaptación de aspecto, distinta del compositor SBS.
 - [Skill de adaptación Android plegable](../SKILL.md).
-- [Método SBS/VR reproducible transversal para DOOM (2016), DOOM Eternal y RE7](../../../docs/vr-sbs-shinecon-reproducible-method.md)
+- [Método SBS/VR reproducible transversal para DOOM (2016), DOOM Eternal y RE7](vr-sbs-shinecon-reproducible-method.md)

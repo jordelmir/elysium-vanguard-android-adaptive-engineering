@@ -117,6 +117,6 @@ El reporte debe separar configuración guardada, variante instalada, proceso/ren
 - [DOOM Eternal: viewport del panel y prototipo SBS 2.5D](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/doom-eternal-magic-v2.md)
 - [Resident Evil 7 Recompiled: depth SBS y ajuste fino Shinecon](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/skills/android-foldable-game-media/references/re7-stereo-vr-shinecon-magic-v2.md)
 - [Informe consolidado de casos y evidencia](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/skills/android-foldable-game-media/references/case-study.md)
-- [Plantilla de captura de un ensayo SBS](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/templates/stereo-evidence.yaml)
+- [Plantilla de captura de un ensayo SBS](templates/stereo-evidence.yaml)
 
 Los parches locales de DOOM Eternal y RE7 no forman parte de este paquete de documentación ni del upstream mencionado; revisa la procedencia y las licencias antes de intentar reconstruirlos. El repositorio de la skill no distribuye código derivado, APK, runtime de juego, bibliotecas, assets, partidas ni capturas protegidas.

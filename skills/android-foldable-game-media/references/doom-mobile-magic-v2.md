@@ -6,6 +6,8 @@ Este documento registra una adaptación del clon Android del port de DOOM (2016)
 
 La prueba se limitó al panel interior desplegado. El paquete original era `org.doom.port`; el clon se instaló con identificador `org.doom.port.magicv2adaptive` y nombre visible `DOOM Mobile Adaptive`, conservando el original separado.
 
+Este caso v0.4.9 trata únicamente la relación de aspecto. El experimento SBS posterior usa DOOM Mobile 0.5.8 y un compositor estereoscópico separado; consulta el [procedimiento DOOM SBS v11/v12](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/skills/android-foldable-game-media/references/doom-2016-sbs-stereo-magic-v2.md). No apliques sus perfiles de profundidad a la corrección de letterbox.
+
 ## Problema observado
 
 La ventana Android cubría el área interior en paisaje: `2344×2156` (`1.0872:1`). Las franjas negras estaban dentro de la imagen de juego. En el código de v0.4.9, la opción de aspecto `Auto` conserva una salida mínima de `960×720` (4:3) para pantallas estrechas. Para este panel, esa cota producía una imagen demasiado ancha y dejaba bandas arriba/abajo.
@@ -71,4 +73,4 @@ Al continuar el caso, conserva el APK original y prueba un solo cambio por clon;
 - [Código upstream v0.4.9](https://github.com/Desm0nt/doom-port/tree/v0.4.9)
 - [Guía de instalación upstream](https://github.com/Desm0nt/doom-port/blob/v0.4.9/docs/INSTALL.md)
 - [Android: hacer una app fold-aware](https://developer.android.com/develop/adaptive-apps/guides/foldables/make-your-app-fold-aware)
-- [`SKILL.md` del proyecto](../SKILL.md)
+- [`SKILL.md` del proyecto](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/skills/android-foldable-game-media/SKILL.md)

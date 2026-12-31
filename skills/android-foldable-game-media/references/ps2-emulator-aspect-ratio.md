@@ -4,7 +4,7 @@
 
 Este runbook localiza las franjas de un emulador PS2 Android y cambia el encuadre con una sola variable controlada. Distingue el tamaño del display, la ventana Android, la superficie de render y el cuadro producido por la GS del emulador. Se verificó el método en un wrapper ARMSX2 instalado como `com.catonix.gow2`; sus nombres de clave y valores no son universales.
 
-Lee primero el [caso de God of War II en el Magic V2](../../../docs/god-of-war-ii-armsx2-magic-v2.md) y el [registro de casos](case-study.md#caso-18--god-of-war-ii-en-armsx2catonix-aspect-ratio-en-pantalla-interior). No supongas que un wrapper renombrado usa el mismo código o esquema que upstream.
+Lee primero el [caso de God of War II en el Magic V2](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/god-of-war-ii-armsx2-magic-v2.md) y el [registro de casos](case-study.md#caso-18--god-of-war-ii-en-armsx2catonix-aspect-ratio-en-pantalla-interior). No supongas que un wrapper renombrado usa el mismo código o esquema que upstream.
 
 ## Pregunta y predicción
 
@@ -137,4 +137,4 @@ Restaura el archivo respaldado bajo el UID de la app o elige de nuevo el modo an
 
 ## Fuentes de formato
 
-El [caso técnico](../../../docs/god-of-war-ii-armsx2-magic-v2.md) describe la build y las limitaciones observadas. La referencia al [enum de ARMSX2](https://github.com/ARMSX2/ARMSX2/blob/c25493a20285dc126a950d2d61826987a566a306/platforms/android/app/src/main/java/com/armsx2/config/Settings.kt#L587-L596) y la [precedencia de su configuración](https://github.com/ARMSX2/ARMSX2/blob/c25493a20285dc126a950d2d61826987a566a306/platforms/android/app/src/main/java/com/armsx2/config/ConfigStore.kt#L326-L334) señalan el commit inspeccionado; no establecen que el APK Catonix derive exactamente de él.
+El [caso técnico](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/docs/god-of-war-ii-armsx2-magic-v2.md) describe la build y las limitaciones observadas. La referencia al [enum de ARMSX2](https://github.com/ARMSX2/ARMSX2/blob/c25493a20285dc126a950d2d61826987a566a306/platforms/android/app/src/main/java/com/armsx2/config/Settings.kt#L587-L596) y la [precedencia de su configuración](https://github.com/ARMSX2/ARMSX2/blob/c25493a20285dc126a950d2d61826987a566a306/platforms/android/app/src/main/java/com/armsx2/config/ConfigStore.kt#L326-L334) señalan el commit inspeccionado; no establecen que el APK Catonix derive exactamente de él.

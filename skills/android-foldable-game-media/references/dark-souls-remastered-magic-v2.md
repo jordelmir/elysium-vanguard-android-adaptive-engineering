@@ -95,5 +95,5 @@ Las URLs apuntan a la versión inspeccionada para que otra persona pueda contras
 ## Fuentes adicionales
 
 - [Android 16: cambios de comportamiento para pantallas grandes](https://developer.android.com/about/versions/16/behavior-changes-16).
-- [Matriz de decisión de la skill](decision-matrix.md).
-- [Informe de casos y límites de evidencia](case-study.md).
+- [Matriz de decisión de la skill](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/skills/android-foldable-game-media/references/decision-matrix.md).
+- [Informe de casos y límites de evidencia](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/skills/android-foldable-game-media/references/case-study.md).

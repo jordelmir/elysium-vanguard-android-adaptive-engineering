@@ -1,0 +1,6 @@
+# Preserve exact bytes (including CRLF) so SHA-256 digests in manifest.json stay valid.
+*.patch -text
+*.diff -text
+
+# Keep shell scripts Unix-encoded across platforms.
+*.sh text eol=lf

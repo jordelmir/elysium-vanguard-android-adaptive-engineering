@@ -21,8 +21,7 @@ TOUCH_REL = Path(
 )
 
 
-def method_block(source: str, signature: str) -> tuple[int, int, str]:
-    lines = source.splitlines(keepends=True)
+def method_block(lines: list[str], signature: str) -> tuple[int, int, str]:
     starts = [
         i for i, line in enumerate(lines)
         if line.strip().startswith(".method ")
@@ -45,9 +44,19 @@ def method_block(source: str, signature: str) -> tuple[int, int, str]:
     return start, end, "".join(lines[start:end])
 
 
+def _read_lines(path: Path) -> list[str]:
+    with path.open("r", encoding="utf-8", newline="") as stream:
+        return stream.read().splitlines(keepends=True)
+
+
+def _write_method_update(path: Path, lines: list[str], start: int, end: int, updated: str) -> None:
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        stream.write("".join(lines[:start]) + updated + "".join(lines[end:]))
+
+
 def patch_renderer(path: Path, apply: bool) -> str:
-    source = path.read_text()
-    start, end, block = method_block(source, "update(IIII)V")
+    lines = _read_lines(path)
+    start, end, block = method_block(lines, "update(IIII)V")
     old = "Ljava/lang/Math;->min(FF)F"
     new = "Ljava/lang/Math;->max(FF)F"
 
@@ -60,15 +69,16 @@ def patch_renderer(path: Path, apply: bool) -> str:
 
     updated = block.replace(old, new, 1)
     if apply:
-        path.write_text(source[:start] + updated + source[end:])
+        _write_method_update(path, lines, start, end, updated)
     return "renderer: min scale -> max scale"
 
 
 def patch_touch(path: Path, apply: bool) -> str:
-    source = path.read_text()
-    start, end, block = method_block(source, "updateXform(IIII)V")
+    lines = _read_lines(path)
+    start, end, block = method_block(lines, "updateXform(IIII)V")
     branch = "    if-nez v2, :cond_0"
-    neutralized = "    nop\n    nop"
+    eol = "\r\n" if "\r\n" in block else "\n"
+    neutralized = f"    nop{eol}    nop"
 
     if branch not in block and neutralized in block:
         return "touch: fullscreen transform branch already neutralized"
@@ -79,7 +89,7 @@ def patch_touch(path: Path, apply: bool) -> str:
 
     updated = block.replace(branch, neutralized, 1)
     if apply:
-        path.write_text(source[:start] + updated + source[end:])
+        _write_method_update(path, lines, start, end, updated)
     return "touch: fullscreen coordinate transform aligned with cover mode"
 
 

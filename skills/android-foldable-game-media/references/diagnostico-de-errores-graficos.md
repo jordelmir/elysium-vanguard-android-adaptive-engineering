@@ -1,5 +1,7 @@
 # Diagnóstico reproducible de errores gráficos en juegos Android
 
+Para seguir un draw hasta su shader y regenerar el bytecode integrado, consulta [reparación reproducible de shaders](reparacion-shaders.md).
+
 ## Objetivo y límites
 
 Esta guía ayuda a separar defectos del encuadre de fallas del renderer y a evaluar correcciones en ports Android, recompilaciones, emuladores y capas de compatibilidad. No propone un driver, flag Vulkan ni parche universal. Una versión de APK, GPU, API gráfica y escena forman una combinación concreta; cualquier ajuste debe probarse en un clon reversible.
@@ -18,7 +20,7 @@ No publiques APK, bibliotecas del juego, drivers, saves, llaves de firma, logs p
 | Parpadeo o imagen corrupta | sincronización, buffers, carrera CPU/GPU, shader, memoria o driver | Graba una secuencia breve y prueba otra escena; una captura aislada puede ocultar intermitencia. |
 | Fallo al entrar a gameplay | transición, asignación de recursos, renderer/driver o datos | Guarda PID, `logcat` de crash/tombstone y log propio del port antes de cambiar opciones. |
 
-La matriz y el flujo para distinguir ventana, superficie y cuadro están en la [matriz de decisión](decision-matrix.md).
+La matriz y el flujo para distinguir ventana, superficie y cuadro están en la [matriz de decisión](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/skills/android-foldable-game-media/references/decision-matrix.md).
 
 ## Flujo de trabajo
 
@@ -42,15 +44,15 @@ Prefiere issues y commits primarios del proyecto con permalink inmutable. Una hi
 
 ### 3. Valida el APK y el loader sin confundir presencia con uso
 
-Para un port DOOM que use la integración AdrenoTools, el preflight local de esta skill inspecciona las bibliotecas del APK sin extraerlas:
+Para un port DOOM que use la integración AdrenoTools, el preflight local de este repositorio inspecciona las bibliotecas del APK sin extraerlas:
 
 ```sh
-python3 scripts/audit_android_renderer_apk.py /ruta/local/al-clon.apk
+python3 tools/audit_android_renderer_apk.py /ruta/local/al-clon.apk
 ```
 
 El informe revisa `libdm.so`, las cuatro bibliotecas hook esperadas, ABI/cabecera ELF y SHA-256. `--skip-hooks` omite la comprobación de esos hooks si el port no utiliza esa integración. La herramienta no instala el APK, no lee datos del juego y no prueba el renderer en ejecución. Si una biblioteca no está empaquetada donde el loader la busca, elegir “driver personalizado” en la UI no demuestra que ese driver se haya cargado.
 
-Para afirmar uso activo, exige logs/estado del mismo proceso que identifiquen biblioteca, dispositivo Vulkan y resultado de inicialización. Consulta la [matriz de evidencia de drivers](decision-matrix.md#drivers-y-rendimiento-matriz-de-evidencia). Un APK puede contener un hook correcto y aun así caer al driver del sistema.
+Para afirmar uso activo, exige logs/estado del mismo proceso que identifiquen biblioteca, dispositivo Vulkan y resultado de inicialización. Consulta la [matriz de evidencia de drivers](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/skills/android-foldable-game-media/references/decision-matrix.md#drivers-y-rendimiento-matriz-de-evidencia). Un APK puede contener un hook correcto y aun así caer al driver del sistema.
 
 ### 4. Haz A/B con una sola variable
 
@@ -88,12 +90,12 @@ El registro upstream de DOOM v0.4.18-test1 describe cuerpos y enemigos negros en
 
 El mismo experimento upstream informa que `DM_GFX_BONES_SSBO=1` mostró cuerpos/enemigos normales en un dispositivo, pero introdujo suelo parpadeante, una puerta ausente y un arma oscura. Por eso ese cambio no debe publicarse como arreglo global. El siguiente ensayo registrado (`DM_VK_ROBUST=0`) era una hipótesis por comprobar, no un resultado demostrado por ese documento.
 
-En el caso de Magic V2 registrado por este proyecto se preparó un clon de diagnóstico con cambios nativos y soporte de loader. La confirmación más reciente del usuario es que el defecto visual quedó resuelto. No se conservó en esta sesión una captura final comparable ni un log del proceso que aísle la opción responsable o demuestre qué driver llegó a cargar. El estado correcto es **resuelto según el usuario; causa exacta y renderer activo no confirmados independientemente**. Para repetir, empieza por el [informe de casos DOOM](case-study.md) y aplica este flujo; no copies los flags del caso a otros ports.
+En el caso de Magic V2 registrado por este proyecto se preparó un clon de diagnóstico con cambios nativos y soporte de loader. La confirmación más reciente del usuario es que el defecto visual quedó resuelto. No se conservó en esta sesión una captura final comparable ni un log del proceso que aísle la opción responsable o demuestre qué driver llegó a cargar. El estado correcto es **resuelto según el usuario; causa exacta y renderer activo no confirmados independientemente**. Para repetir, empieza con la [guía del caso DOOM](doom-mobile-magic-v2.md) y aplica este flujo; no copies los flags del caso a otros ports.
 
 ## Referencias
 
 - [DOOM Mobile: adaptación y diagnóstico en Magic V2](doom-mobile-magic-v2.md)
 - [Fuente upstream DOOM v0.4.18-test1, commit inmutable](https://github.com/Desm0nt/doom-port/tree/085d0cb0b3796ddbfa33c64b6d00776387ad4eba)
 - [Vulkan Guide: robustez de memoria](https://docs.vulkan.org/guide/latest/robustness.html)
-- [Skill principal para agentes](../SKILL.md)
+- [Skill principal para agentes](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/skills/android-foldable-game-media/SKILL.md)
 - [Auditor estático del APK](../scripts/audit_android_renderer_apk.py)

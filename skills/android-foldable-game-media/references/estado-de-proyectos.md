@@ -20,5 +20,5 @@ Las referencias de DOOM, DOOM Eternal y RE7 tienen [fichas de publicación](http
 
 1. Obtén el commit base y los parches autorizados de la build concreta. Revisa submódulos y licencias; no supongas que el remoto contiene cambios locales.
 2. Sigue [creación de APK](creacion-apk-y-estereo.md), [reparación de shaders](reparacion-shaders.md) y [calibración SBS](vr-sbs-shinecon-reproducible-method.md). Conserva una build normal como referencia visual.
-3. Registra en local la receta exacta, dependencias, diff, SHA-256 y configuración. No publiques datos del juego, claves ni logs privados. Usa [la plantilla](https://github.com/jordelmir/elysium-vanguard-android-adaptive-engineering/blob/main/templates/stereo-evidence.yaml) para cada iteración.
+3. Registra en local la receta exacta, dependencias, diff, SHA-256 y configuración. No publiques datos del juego, claves ni logs privados. Usa [la plantilla](templates/stereo-evidence.yaml) para cada iteración.
 4. Comprueba instalación, proceso, escena, renderer, entrada y visor por separado. Si faltan código o evidencias, marca el caso pendiente en vez de inventar valores.
