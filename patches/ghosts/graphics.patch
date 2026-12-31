@@ -1,0 +1,934 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7797238..1ed9252 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -256,6 +256,13 @@ endif()
+ # build.sh (TITLE=sp|mp), and the runtime names the title's functions through
+ # runtime/title.h, which this definition selects.
+ set(MW2_TITLE "sp" CACHE STRING "Which executable to build: sp, mp, mw3, mw3mp, cod4, cod4mp, aw, awmp, awmp17, bo3, bo3zm, waw, wawmp, bo1, bo1mp, ghosts, ghostsmp, bo2, bo2mp, bo2tu18, or bo2mptu18")
++option(IW_VR_SBS "Present Advanced Warfare or Ghosts as full-display SBS with depth-based stereo reprojection" OFF)
++if(IW_VR_SBS AND NOT (MW2_TITLE STREQUAL "aw" OR MW2_TITLE STREQUAL "ghosts"))
++    message(FATAL_ERROR "IW_VR_SBS is only supported for the Advanced Warfare and Ghosts campaign targets")
++endif()
++if(IW_VR_SBS)
++    add_compile_definitions(IW_VR_SBS=1)
++endif()
+ # Modern Warfare 3's two executables are titles of their own: mw3 is its
+ # campaign (default.xex) and mw3mp its multiplayer (default_mp.xex,
+ # docs/MW3-MP-BRINGUP.md). MW2_IS_MW3 is set for both.
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 76af34d..ebec6d8 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -95,7 +95,11 @@ val bo3ApplicationId = "com.bo3.recomp$appSuffix"
+ // each title's res/drawable, drawn by tools/app_icons.py; main's is Modern
+ // Warfare 2's, which the campaign and multiplayer flavours have too.
+ fun com.android.build.api.dsl.VariantDimension.names(short: String, title: String) {
+-    val suffix = if (appSuffix.isEmpty()) "" else " ($appSuffix)"
++    val suffix = when (appSuffix) {
++        "" -> ""
++        ".vr" -> " VR"
++        else -> " ($appSuffix)"
++    }
+     resValue("string", "app_name", if (appSuffix.isEmpty()) "$short Port" else "$short$suffix")
+     resValue("string", "game_title", title + suffix)
+ }
+@@ -480,6 +484,7 @@ android {
+                         "-DMW2_ONLINE=none", "-DMW2_BOTH_TITLES=ON",
+                         "-DMW2_MP_LIBRARY_DIRECTORY=${File(ghostsmpLibraries, "arm64-v8a").invariantSeparatorsPath}",
+                     )
++                    if (appSuffix == ".vr") arguments += listOf("-DIW_VR_SBS=ON")
+                     if (gameSplit) arguments += listOf("-DMW2_SPLIT=runtime")
+                     setting("MW2_LTO")?.let { arguments += listOf("-DMW2_LTO=$it") }
+                 }
+@@ -548,6 +553,7 @@ android {
+                         "-DMW2_ONLINE=none", "-DMW2_BOTH_TITLES=ON",
+                         "-DMW2_MP_LIBRARY_DIRECTORY=${File(awmpLibraries, "arm64-v8a").invariantSeparatorsPath}",
+                     )
++                    if (appSuffix == ".vr") arguments += listOf("-DIW_VR_SBS=ON")
+                     if (gameSplit) arguments += listOf("-DMW2_SPLIT=runtime")
+                     setting("MW2_LTO")?.let { arguments += listOf("-DMW2_LTO=$it") }
+                 }
+diff --git a/runtime/gpu/vulkan/presenter.cpp b/runtime/gpu/vulkan/presenter.cpp
+index 1fb8ebe..ce78907 100644
+--- a/runtime/gpu/vulkan/presenter.cpp
++++ b/runtime/gpu/vulkan/presenter.cpp
+@@ -28,7 +28,7 @@ bool     vk::Start()           { return false; }
+ void     vk::ShowWindow()      {}
+ void     vk::StopPresenting()  {}
+ void     vk::Stop()            {}
+-void     vk::ShowImage(void*, uint32_t, uint32_t, uint64_t) {}
++void     vk::ShowImage(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t) {}
+ void     vk::WaitUntilTaken(uint64_t, bool (*)()) {}
+ void     vk::WaitForDisplay(uint64_t, bool (*)()) {}
+ uint64_t vk::GuestBlankPeriod() { return 0; }
+@@ -175,7 +175,11 @@ namespace
+         struct Queued
+         {
+             VkImage image = VK_NULL_HANDLE;
++            VkImage depth = VK_NULL_HANDLE;
+             uint32_t width = 0, height = 0;
++            uint32_t depthWidth = 0, depthHeight = 0;
++            uint32_t depthImageWidth = 0, depthImageHeight = 0;
++            VkFormat depthFormat = VK_FORMAT_UNDEFINED;
+             uint64_t serial = 0;
+         };
+         std::mutex lock;
+@@ -1511,8 +1515,26 @@ namespace
+             sharpened.targetFormat = g.swapchainFormat;
+             sharpened.extent = g.extent;
+             sharpened.frame = shown.image;
++            sharpened.frameWidth = shown.width;
++            sharpened.frameHeight = shown.height;
++            sharpened.depth = shown.depth;
++            sharpened.depthWidth = shown.depthWidth;
++            sharpened.depthHeight = shown.depthHeight;
++            sharpened.depthImageWidth = shown.depthImageWidth;
++            sharpened.depthImageHeight = shown.depthImageHeight;
++            sharpened.depthFormat = shown.depthFormat;
++#ifdef IW_VR_SBS
++            sharpened.stereo = true;
++            // A phone headset presents one eye per half of the physical
++            // display. The shader crops each eye's source to that viewport's
++            // aspect ratio so the SBS image reaches the lens area without
++            // stretching; the regular letterboxed blit remains the fallback.
++            sharpened.from = { 0, 0 };
++            sharpened.to = { int32_t(g.extent.width), int32_t(g.extent.height) };
++#else
+             sharpened.from = { frameFrom.x, frameFrom.y };
+             sharpened.to = { frameTo.x, frameTo.y };
++#endif
+             if (!vk::sharpen::Record(sharpened))
+             {
+                 const bool bars = blit.dstOffsets[0].x || blit.dstOffsets[0].y;
+@@ -2099,12 +2121,17 @@ void vk::ShowWindow()
+     g.wake.notify_one();
+ }
+ 
+-void vk::ShowImage(void* image, uint32_t width, uint32_t height, uint64_t serial)
++void vk::ShowImage(void* image, void* depth, uint32_t width, uint32_t height,
++                   uint32_t depthWidth, uint32_t depthHeight,
++                   uint32_t depthImageWidth, uint32_t depthImageHeight,
++                   uint32_t depthFormat, uint64_t serial)
+ {
+     if (!g.running.load(std::memory_order_relaxed)) return;
+     std::lock_guard lock(g.lock);
+     g.finishedNs[serial % Presenter::kFinishTimes].store(Nanoseconds(), std::memory_order_relaxed);
+-    g.frameQueue.push_back({ static_cast<VkImage>(image), width, height, serial });
++    g.frameQueue.push_back({ static_cast<VkImage>(image), static_cast<VkImage>(depth), width, height,
++                             depthWidth, depthHeight, depthImageWidth, depthImageHeight,
++                             VkFormat(depthFormat), serial });
+     g.lastQueued.store(serial, std::memory_order_relaxed);
+     g.wake.notify_one();
+ }
+diff --git a/runtime/gpu/vulkan/presenter.h b/runtime/gpu/vulkan/presenter.h
+index 921864b..673563d 100644
+--- a/runtime/gpu/vulkan/presenter.h
++++ b/runtime/gpu/vulkan/presenter.h
+@@ -20,7 +20,10 @@ namespace vk
+     // `serial` its number. The window shows every one, once, in order, a
+     // blank each; the renderer draws into the image again only after
+     // WaitUntilTaken(serial) has returned.
+-    void ShowImage(void* image, uint32_t width, uint32_t height, uint64_t serial);
++    void ShowImage(void* image, void* depth, uint32_t width, uint32_t height,
++                   uint32_t depthWidth, uint32_t depthHeight,
++                   uint32_t depthImageWidth, uint32_t depthImageHeight,
++                   uint32_t depthFormat, uint64_t serial);
+     // Returns once the window has copied frame `serial` out (or let it go),
+     // at once without a window. `meanwhile` is called every quarter of a
+     // millisecond of the wait until it returns false.
+diff --git a/runtime/gpu/vulkan/renderer.cpp b/runtime/gpu/vulkan/renderer.cpp
+index 8a45b29..4a0eed8 100644
+--- a/runtime/gpu/vulkan/renderer.cpp
++++ b/runtime/gpu/vulkan/renderer.cpp
+@@ -114,6 +114,9 @@ static void RollbackInitialise()
+         if (g.presentMemory[i]) vkFreeMemory(g.device, g.presentMemory[i], nullptr);
+         g.present[i] = VK_NULL_HANDLE;
+         g.presentMemory[i] = VK_NULL_HANDLE;
++        if (g.presentDepth[i].image || g.presentDepth[i].view || g.presentDepth[i].memory)
++            DestroyTarget(g.presentDepth[i]);
++        g.presentDepth[i] = Target{};
+     }
+     for (State::Slot& slot : g.slots)
+     {
+@@ -852,6 +855,7 @@ void vk::renderer::Shutdown()
+         if (shader.module) vkDestroyShaderModule(g.device, shader.module, nullptr);
+     }
+     for (auto& [key, target] : g.targets) DestroyTarget(target);
++    for (Target& target : g.presentDepth) DestroyTarget(target);
+     g.pipelines.clear();
+     g.lastPipeline = VK_NULL_HANDLE;
+     for (State::RecentPipeline& recent : g.recentPipelines) recent = {};
+@@ -870,6 +874,9 @@ void vk::renderer::Shutdown()
+         if (g.presentMemory[i]) vkFreeMemory(g.device, g.presentMemory[i], nullptr);
+         g.present[i] = VK_NULL_HANDLE;
+         g.presentMemory[i] = VK_NULL_HANDLE;
++        if (g.presentDepth[i].image || g.presentDepth[i].view || g.presentDepth[i].memory)
++            DestroyTarget(g.presentDepth[i]);
++        g.presentDepth[i] = Target{};
+     }
+     for (auto& [address, ring] : g.resolvedTo)
+         for (Resolved& resolved : ring.copies)
+diff --git a/runtime/gpu/vulkan/renderer_draw.cpp b/runtime/gpu/vulkan/renderer_draw.cpp
+index 82977c3..5777a5d 100644
+--- a/runtime/gpu/vulkan/renderer_draw.cpp
++++ b/runtime/gpu/vulkan/renderer_draw.cpp
+@@ -1329,6 +1329,14 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
+                          depthTarget->stretches;
+     colourTarget->drawnWidth = depthTarget->drawnWidth = ofScene ? g.scene.drawnWidth : 0;
+     colourTarget->drawnHeight = depthTarget->drawnHeight = ofScene ? g.scene.drawnHeight : 0;
++#ifdef IW_VR_SBS
++    if (ofScene && !colourOnly)
++    {
++        g.scene.vrDepthKey = depthKey;
++        g.scene.vrDepthFrame = g.frames;
++        g.scene.vrDepthValid = true;
++    }
++#endif
+     const VkImageView passDepth = colourOnly ? VK_NULL_HANDLE : depthTarget->view;
+     const bool opensInstance = colourTarget->view != g.currentColour || passDepth != g.currentDepth;
+     if (opensInstance)
+diff --git a/runtime/gpu/vulkan/renderer_frame.cpp b/runtime/gpu/vulkan/renderer_frame.cpp
+index 474d518..5def2cd 100644
+--- a/runtime/gpu/vulkan/renderer_frame.cpp
++++ b/runtime/gpu/vulkan/renderer_frame.cpp
+@@ -651,11 +651,22 @@ namespace vk::renderer::detail
+         // both come after the submission, on the recorder thread.
+         const uint64_t frame = g.frames;
+         vk::record::Host([=] { vk::capture::FrameBoundary(worldDrawn, frame); });
+-        g.presentSerial[g.presentIndex] = frame;
++        const uint32_t presentedIndex = g.presentIndex;
++        g.presentSerial[presentedIndex] = frame;
+         g.presentIndex = (g.presentIndex + 1) % kPresentImages;
+         ExamineFrame(worldDrawn, plan);
+         const uint32_t width = g.presentWidth, height = g.presentHeight;
+-        vk::record::Host([=] { vk::ShowImage(present, width, height, frame); });
++        const Target& depth = g.presentDepth[presentedIndex];
++        const VkImage depthImage = depth.image;
++        const uint32_t depthWidth = depth.drawnWidth * depth.scale;
++        const uint32_t depthHeight = depth.drawnHeight * depth.scale;
++        const uint32_t depthImageWidth = depth.width * depth.scale;
++        const uint32_t depthImageHeight = depth.height * depth.scale;
++        const uint32_t depthFormat = uint32_t(depth.format);
++        vk::record::Host([=] {
++            vk::ShowImage(present, depthImage, width, height, depthWidth, depthHeight,
++                          depthImageWidth, depthImageHeight, depthFormat, frame);
++        });
+     }
+ }
+ 
+diff --git a/runtime/gpu/vulkan/renderer_resolve.cpp b/runtime/gpu/vulkan/renderer_resolve.cpp
+index 4dcfd25..f8b3247 100644
+--- a/runtime/gpu/vulkan/renderer_resolve.cpp
++++ b/runtime/gpu/vulkan/renderer_resolve.cpp
+@@ -989,6 +989,81 @@ void vk::renderer::Swap(uint32_t frontBuffer, [[maybe_unused]] void (*deliver)(u
+     }
+     else vk::WaitUntilTaken(g.presentSerial[index]);
+ 
++#ifdef IW_VR_SBS
++    // Snapshot the current scene's single-sample depth beside this colour
++    // frame. The presenter is on the same queue but may display the frame
++    // after the game has already started drawing into the next depth image.
++    Target& depthCopy = g.presentDepth[index];
++    depthCopy.drawnWidth = depthCopy.drawnHeight = 0;
++    if (g.scene.vrDepthValid && g.scene.vrDepthFrame == g.frames)
++    {
++        if (Target* depth = FindTarget(g.scene.vrDepthKey);
++            depth && depth->image && depth->depth && depth->samples == VK_SAMPLE_COUNT_1_BIT && !depth->depthEmpty)
++        {
++            VkFormatProperties properties{};
++            vkGetPhysicalDeviceFormatProperties(g.physical, depth->format, &properties);
++            const bool canSample = properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
++            if (canSample)
++            {
++                const bool needsImage = !depthCopy.image || depthCopy.format != depth->format ||
++                    depthCopy.width != depth->width || depthCopy.height != depth->height;
++                if (needsImage)
++                {
++                    if (depthCopy.image || depthCopy.view || depthCopy.memory) DestroyTarget(depthCopy);
++                    depthCopy = Target{};
++                    depthCopy.depth = true;
++                    depthCopy.format = depth->format;
++                    depthCopy.width = depth->width;
++                    depthCopy.height = depth->height;
++                    depthCopy.scale = depth->scale;
++                    depthCopy.samples = VK_SAMPLE_COUNT_1_BIT;
++                    if (!MakeImage(depthCopy, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
++                                   VK_IMAGE_ASPECT_DEPTH_BIT))
++                        depthCopy = Target{};
++                }
++                if (depthCopy.image)
++                {
++                    RecordBarrier(depth->image, kDepthAspects,
++                                  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
++                                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
++                                  VK_ACCESS_TRANSFER_READ_BIT,
++                                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
++                                  VK_PIPELINE_STAGE_TRANSFER_BIT);
++                    RecordBarrier(depthCopy.image, kDepthAspects,
++                                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                                  0, VK_ACCESS_TRANSFER_WRITE_BIT,
++                                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
++                    VkImageCopy copy{};
++                    copy.srcSubresource = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1 };
++                    copy.dstSubresource = copy.srcSubresource;
++                    copy.extent = { depth->width * depth->scale, depth->height * depth->scale, 1 };
++                    const VkImage sourceImage = depth->image;
++                    const VkImage destinationImage = depthCopy.image;
++                    Record([=](VkCommandBuffer command) {
++                        vkCmdCopyImage(command, sourceImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                                       destinationImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
++                    });
++                    RecordBarrier(depth->image, kDepthAspects,
++                                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                                  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
++                                  VK_ACCESS_TRANSFER_READ_BIT,
++                                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
++                                  VK_PIPELINE_STAGE_TRANSFER_BIT,
++                                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
++                    RecordBarrier(depthCopy.image, kDepthAspects,
++                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
++                                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
++                                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
++                    depthCopy.drawnWidth = depth->drawnWidth ? depth->drawnWidth : depth->width;
++                    depthCopy.drawnHeight = depth->drawnHeight ? depth->drawnHeight : depth->height;
++                }
++            }
++        }
++    }
++#endif
++
+     // Drawn through the display's colour table in one rendering instance
+     // where the chip draws by tiles (State::frameDrawn), once the title has
+     // filled the table; else copied, and the table applied to the copy.
+diff --git a/runtime/gpu/vulkan/renderer_state.h b/runtime/gpu/vulkan/renderer_state.h
+index 600f4b9..0cd31a5 100644
+--- a/runtime/gpu/vulkan/renderer_state.h
++++ b/runtime/gpu/vulkan/renderer_state.h
+@@ -813,6 +813,12 @@ namespace vk::renderer::detail
+             uint32_t width = 0, height = 0; // the title's scene
+             // What this frame's scene is drawn as, and the step it is of.
+             uint32_t drawnWidth = 0, drawnHeight = 0, level = 0;
++            // The last depth target drawn as the world this frame. Advanced
++            // Warfare's private VR build snapshots it beside the resolved
++            // colour frame for depth-aware SBS reprojection.
++            TargetKey vrDepthKey{};
++            uint64_t vrDepthFrame = UINT64_MAX;
++            bool vrDepthValid = false;
+             // The window being measured: the chip's busy time and the clock
+             // at its start, its frames so far, the frames still to pass
+             // before one starts, and how many windows in a row had room for
+@@ -837,6 +843,9 @@ namespace vk::renderer::detail
+         const uint8_t* luminanceBackMapped = nullptr;
+         uint64_t luminanceWrites = 0, luminanceFramesLate = 0;
+         VkDeviceMemory presentMemory[kPresentImages]{};
++        // A copy of the scene depth for each queued frame. The window thread
++        // can sample it while a later frame draws into the game's depth target.
++        Target presentDepth[kPresentImages];
+         uint32_t presentIndex = 0;
+         // The frame each image last held, which the window must have taken
+         // before the image is drawn over.
+diff --git a/runtime/gpu/vulkan/shaders/sharpen.frag b/runtime/gpu/vulkan/shaders/sharpen.frag
+index e8b5ff5..4f70c9b 100644
+--- a/runtime/gpu/vulkan/shaders/sharpen.frag
++++ b/runtime/gpu/vulkan/shaders/sharpen.frag
+@@ -30,26 +30,90 @@ precision highp int;
+ layout(push_constant) uniform Push
+ {
+     highp vec4 place;    // the frame's left and top in the window, and one over its width and height there
+-    highp vec4 params;   // the sharpening, 0 to 1; the rest unused
++    highp vec4 params;   // sharpening, SBS enabled, depth available, depth baseline factor (60)
++    highp vec4 stereo;   // drawn depth/image ratios, then per-eye source crop ratios
+ } push;
+ layout(set = 0, binding = 0) uniform mediump sampler2D frame;
++layout(set = 0, binding = 1) uniform highp sampler2D sceneDepth;
+ layout(location = 0) out vec4 colour;
+ 
+ // This is set at the limit of providing unnatural results for sharpening.
+ const float kLimit = 0.25 - (1.0 / 16.0);
++// The Shinecon optical centres sit at 29% / 71% of the complete SBS panel.
++// Keep both the depth profile and edge treatment constant from frame to frame
++// so each view stays stable in the headset.
++const float kLensMap = 0.32;
++const float kStereoFocus = 60.0;
++const float kStereoMaxDisparityPx = 60.0;
++const float kNearPlane = 0.05;
++const float kFarPlane = 10000.0;
++
++highp float inverseLensCenterMap(highp float panelU, highp float amount)
++{
++    // Invert panelU = sourceU + amount*sourceU*(1-sourceU). The endpoints
++    // remain 0 and 1, while the source centre lands on the lens optical centre.
++    highp float discriminant = max((1.0 + amount) * (1.0 + amount) - 4.0 * amount * panelU, 1.0e-6);
++    return clamp(2.0 * panelU / max(1.0 + amount + sqrt(discriminant), 1.0e-6), 0.0, 1.0);
++}
+ 
+ void main()
+ {
+     //    b
+     //  d e f
+     //    h
++    highp vec2 at = (gl_FragCoord.xy - push.place.xy) * push.place.zw;
++    highp vec2 sourceAt = at;
+     highp vec2 pixel = push.place.zw;
+-    highp vec2 at = (gl_FragCoord.xy - push.place.xy) * pixel;
+-    vec3 b = textureLod(frame, at + vec2(0.0, -pixel.y), 0.0).rgb;
+-    vec3 d = textureLod(frame, at + vec2(-pixel.x, 0.0), 0.0).rgb;
+-    vec3 e = textureLod(frame, at, 0.0).rgb;
+-    vec3 f = textureLod(frame, at + vec2(pixel.x, 0.0), 0.0).rgb;
+-    vec3 h = textureLod(frame, at + vec2(0.0, pixel.y), 0.0).rgb;
++    if (push.params.y > 0.5)
++    {
++        highp float rightEye = step(0.5, at.x);
++        highp float localX = fract(at.x * 2.0);
++        highp float centerMapAmount = rightEye > 0.5 ? -kLensMap : kLensMap;
++        highp float eyeU = inverseLensCenterMap(localX, centerMapAmount);
++        highp vec2 eyeAt = vec2(eyeU, at.y);
++        highp vec2 crop = max(push.stereo.zw, vec2(0.01));
++        highp vec2 croppedEyeAt = (eyeAt - 0.5) * crop + 0.5;
++        highp float sampleU = eyeAt.x;
++        highp float eyeWidth = 0.5 / max(push.place.z, 1.0e-9);
++        highp float localXpx = localX * eyeWidth;
++        highp float localMapDerivative = max(0.36, 1.0 + centerMapAmount * (1.0 - 2.0 * eyeAt.x));
++        if (push.params.z > 0.5)
++        {
++            highp vec2 depthAt = clamp(croppedEyeAt * push.stereo.xy, vec2(0.0), vec2(0.999999));
++            // Ghosts' captured depth is reverse-Z: zero is far and one is near.
++            // Linearize it before computing bounded per-eye parallax. This
++            // reprojects one camera image (2.5D), not a second geometry view,
++            // and does not animate or translate the frame.
++            highp float depth = textureLod(sceneDepth, depthAt, 0.0).r;
++            highp float z01 = clamp(1.0 - depth, 0.0, 1.0);
++            highp float linearDepth = (kNearPlane * kFarPlane) /
++                max(kFarPlane - z01 * (kFarPlane - kNearPlane), 1.0e-6);
++            highp float inverseDepth = min(1.0 / max(linearDepth, kNearPlane), 20.0);
++            highp float disparityPx = clamp((inverseDepth - 1.0 / kStereoFocus) * push.params.w,
++                                             -kStereoMaxDisparityPx, kStereoMaxDisparityPx);
++            highp float signedShiftPx = (rightEye > 0.5 ? 1.0 : -1.0) * disparityPx;
++            highp float distanceToEdge = signedShiftPx >= 0.0 ? eyeWidth - 1.0 - localXpx : localXpx;
++            highp float edgeSpan = max(abs(signedShiftPx) * 2.0, 1.0);
++            highp float edgeT = clamp(distanceToEdge / edgeSpan, 0.0, 1.0);
++            highp float edgeFade = edgeT * edgeT * (3.0 - 2.0 * edgeT);
++            highp float halfTexel = 0.5 / eyeWidth;
++            sampleU = clamp(eyeAt.x + signedShiftPx * edgeFade / (eyeWidth * localMapDerivative),
++                            halfTexel, 1.0 - halfTexel);
++        }
++        sourceAt = clamp(vec2((sampleU - 0.5) * crop.x + 0.5,
++                              (eyeAt.y - 0.5) * crop.y + 0.5), vec2(0.0), vec2(1.0));
++        pixel = vec2(pixel.x * 2.0 / (crop.x * localMapDerivative), pixel.y / crop.y);
++    }
++    vec3 e = textureLod(frame, sourceAt, 0.0).rgb;
++    if (push.params.x <= 0.001)
++    {
++        colour = vec4(e, 1.0);
++        return;
++    }
++    vec3 b = textureLod(frame, sourceAt + vec2(0.0, -pixel.y), 0.0).rgb;
++    vec3 d = textureLod(frame, sourceAt + vec2(-pixel.x, 0.0), 0.0).rgb;
++    vec3 f = textureLod(frame, sourceAt + vec2(pixel.x, 0.0), 0.0).rgb;
++    vec3 h = textureLod(frame, sourceAt + vec2(0.0, pixel.y), 0.0).rgb;
+ 
+     // Min and max of ring.
+     vec3 mn4 = min(min(b, d), min(f, h));
+diff --git a/runtime/gpu/vulkan/shaders/sharpen_shaders.inc b/runtime/gpu/vulkan/shaders/sharpen_shaders.inc
+index ac7a338..bb888f4 100644
+--- a/runtime/gpu/vulkan/shaders/sharpen_shaders.inc
++++ b/runtime/gpu/vulkan/shaders/sharpen_shaders.inc
+@@ -31,101 +31,204 @@ constexpr uint32_t kSharpenVertex[] = {
+ 
+ // sharpen.frag
+ constexpr uint32_t kSharpenFragment[] = {
+-    0x07230203, 0x00010300, 0x000d000a, 0x000000b4, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
++    0x07230203, 0x00010300, 0x000d000a, 0x000001eb, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
+     0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
+-    0x0007000f, 0x00000004, 0x00000004, 0x6e69616d, 0x00000000, 0x00000016, 0x00000095, 0x00030010,
+-    0x00000004, 0x00000007, 0x00050048, 0x0000000b, 0x00000000, 0x00000023, 0x00000000, 0x00050048,
+-    0x0000000b, 0x00000001, 0x00000023, 0x00000010, 0x00030047, 0x0000000b, 0x00000002, 0x00040047,
+-    0x00000016, 0x0000000b, 0x0000000f, 0x00030047, 0x00000025, 0x00000000, 0x00040047, 0x00000025,
+-    0x00000022, 0x00000000, 0x00040047, 0x00000025, 0x00000021, 0x00000000, 0x00030047, 0x00000026,
+-    0x00000000, 0x00030047, 0x00000031, 0x00000000, 0x00030047, 0x00000032, 0x00000000, 0x00030047,
+-    0x0000003c, 0x00000000, 0x00030047, 0x0000003d, 0x00000000, 0x00030047, 0x00000041, 0x00000000,
+-    0x00030047, 0x00000042, 0x00000000, 0x00030047, 0x0000004a, 0x00000000, 0x00030047, 0x0000004b,
+-    0x00000000, 0x00030047, 0x00000053, 0x00000000, 0x00030047, 0x00000054, 0x00000000, 0x00030047,
+-    0x00000058, 0x00000000, 0x00030047, 0x0000005b, 0x00000000, 0x00030047, 0x0000005c, 0x00000000,
+-    0x00030047, 0x00000060, 0x00000000, 0x00030047, 0x00000063, 0x00000000, 0x00030047, 0x00000064,
+-    0x00000000, 0x00030047, 0x00000068, 0x00000000, 0x00030047, 0x0000006b, 0x00000000, 0x00030047,
+-    0x0000006c, 0x00000000, 0x00030047, 0x00000071, 0x00000000, 0x00030047, 0x00000073, 0x00000000,
+-    0x00030047, 0x00000075, 0x00000000, 0x00030047, 0x00000077, 0x00000000, 0x00030047, 0x00000078,
+-    0x00000000, 0x00030047, 0x0000007b, 0x00000000, 0x00030047, 0x0000007d, 0x00000000, 0x00030047,
+-    0x00000081, 0x00000000, 0x00030047, 0x00000083, 0x00000000, 0x00030047, 0x00000086, 0x00000000,
+-    0x00030047, 0x00000087, 0x00000000, 0x00030047, 0x00000088, 0x00000000, 0x00030047, 0x00000089,
+-    0x00000000, 0x00030047, 0x0000008a, 0x00000000, 0x00030047, 0x00000095, 0x00000000, 0x00040047,
+-    0x00000095, 0x0000001e, 0x00000000, 0x00030047, 0x00000099, 0x00000000, 0x00030047, 0x0000009b,
+-    0x00000000, 0x00030047, 0x0000009d, 0x00000000, 0x00030047, 0x0000009e, 0x00000000, 0x00030047,
+-    0x000000a0, 0x00000000, 0x00030047, 0x000000a3, 0x00000000, 0x00030047, 0x000000a4, 0x00000000,
+-    0x00030047, 0x000000a5, 0x00000000, 0x00030047, 0x000000a6, 0x00000000, 0x00030047, 0x000000a7,
+-    0x00000000, 0x00030047, 0x000000a8, 0x00000000, 0x00030047, 0x000000a9, 0x00000000, 0x00020013,
+-    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017,
+-    0x00000007, 0x00000006, 0x00000002, 0x00040017, 0x0000000a, 0x00000006, 0x00000004, 0x0004001e,
+-    0x0000000b, 0x0000000a, 0x0000000a, 0x00040020, 0x0000000c, 0x00000009, 0x0000000b, 0x0004003b,
+-    0x0000000c, 0x0000000d, 0x00000009, 0x00040015, 0x0000000e, 0x00000020, 0x00000001, 0x0004002b,
+-    0x0000000e, 0x0000000f, 0x00000000, 0x00040020, 0x00000010, 0x00000009, 0x0000000a, 0x00040020,
+-    0x00000015, 0x00000001, 0x0000000a, 0x0004003b, 0x00000015, 0x00000016, 0x00000001, 0x00040017,
+-    0x0000001f, 0x00000006, 0x00000003, 0x00090019, 0x00000022, 0x00000006, 0x00000001, 0x00000000,
+-    0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001b, 0x00000023, 0x00000022, 0x00040020,
+-    0x00000024, 0x00000000, 0x00000023, 0x0004003b, 0x00000024, 0x00000025, 0x00000000, 0x0004002b,
+-    0x00000006, 0x00000028, 0x00000000, 0x00040015, 0x00000029, 0x00000020, 0x00000000, 0x0004002b,
+-    0x00000029, 0x00000036, 0x00000000, 0x0004002b, 0x00000006, 0x00000069, 0x40800000, 0x0004002b,
+-    0x00000006, 0x0000006e, 0x3f800000, 0x0004002b, 0x00000006, 0x0000007f, 0xbe400000, 0x0004002b,
+-    0x00000006, 0x0000008b, 0xc0000000, 0x0004002b, 0x0000000e, 0x0000008c, 0x00000001, 0x00040020,
+-    0x0000008d, 0x00000009, 0x00000006, 0x00040020, 0x00000094, 0x00000003, 0x0000000a, 0x0004003b,
+-    0x00000094, 0x00000095, 0x00000003, 0x0006002c, 0x0000001f, 0x000000b2, 0x0000006e, 0x0000006e,
+-    0x0000006e, 0x0006002c, 0x0000001f, 0x000000b3, 0x00000069, 0x00000069, 0x00000069, 0x00050036,
+-    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x00000010,
+-    0x00000011, 0x0000000d, 0x0000000f, 0x0004003d, 0x0000000a, 0x00000012, 0x00000011, 0x0007004f,
+-    0x00000007, 0x00000013, 0x00000012, 0x00000012, 0x00000002, 0x00000003, 0x0004003d, 0x0000000a,
+-    0x00000017, 0x00000016, 0x0007004f, 0x00000007, 0x00000018, 0x00000017, 0x00000017, 0x00000000,
+-    0x00000001, 0x0007004f, 0x00000007, 0x0000001b, 0x00000012, 0x00000012, 0x00000000, 0x00000001,
+-    0x00050083, 0x00000007, 0x0000001c, 0x00000018, 0x0000001b, 0x00050085, 0x00000007, 0x0000001e,
+-    0x0000001c, 0x00000013, 0x0004003d, 0x00000023, 0x00000026, 0x00000025, 0x00050051, 0x00000006,
+-    0x0000002d, 0x00000012, 0x00000003, 0x0004007f, 0x00000006, 0x0000002e, 0x0000002d, 0x00050050,
+-    0x00000007, 0x0000002f, 0x00000028, 0x0000002e, 0x0008000c, 0x00000007, 0x00000030, 0x00000001,
+-    0x00000032, 0x0000001c, 0x00000013, 0x0000002f, 0x00070058, 0x0000000a, 0x00000031, 0x00000026,
+-    0x00000030, 0x00000002, 0x00000028, 0x0008004f, 0x0000001f, 0x00000032, 0x00000031, 0x00000031,
+-    0x00000000, 0x00000001, 0x00000002, 0x00050051, 0x00000006, 0x00000038, 0x00000012, 0x00000002,
+-    0x0004007f, 0x00000006, 0x00000039, 0x00000038, 0x00050050, 0x00000007, 0x0000003a, 0x00000039,
+-    0x00000028, 0x0008000c, 0x00000007, 0x0000003b, 0x00000001, 0x00000032, 0x0000001c, 0x00000013,
+-    0x0000003a, 0x00070058, 0x0000000a, 0x0000003c, 0x00000026, 0x0000003b, 0x00000002, 0x00000028,
+-    0x0008004f, 0x0000001f, 0x0000003d, 0x0000003c, 0x0000003c, 0x00000000, 0x00000001, 0x00000002,
+-    0x00070058, 0x0000000a, 0x00000041, 0x00000026, 0x0000001e, 0x00000002, 0x00000028, 0x0008004f,
+-    0x0000001f, 0x00000042, 0x00000041, 0x00000041, 0x00000000, 0x00000001, 0x00000002, 0x00050050,
+-    0x00000007, 0x00000048, 0x00000038, 0x00000028, 0x0008000c, 0x00000007, 0x00000049, 0x00000001,
+-    0x00000032, 0x0000001c, 0x00000013, 0x00000048, 0x00070058, 0x0000000a, 0x0000004a, 0x00000026,
+-    0x00000049, 0x00000002, 0x00000028, 0x0008004f, 0x0000001f, 0x0000004b, 0x0000004a, 0x0000004a,
+-    0x00000000, 0x00000001, 0x00000002, 0x00050050, 0x00000007, 0x00000051, 0x00000028, 0x0000002d,
+-    0x0008000c, 0x00000007, 0x00000052, 0x00000001, 0x00000032, 0x0000001c, 0x00000013, 0x00000051,
+-    0x00070058, 0x0000000a, 0x00000053, 0x00000026, 0x00000052, 0x00000002, 0x00000028, 0x0008004f,
+-    0x0000001f, 0x00000054, 0x00000053, 0x00000053, 0x00000000, 0x00000001, 0x00000002, 0x0007000c,
+-    0x0000001f, 0x00000058, 0x00000001, 0x00000025, 0x00000032, 0x0000003d, 0x0007000c, 0x0000001f,
+-    0x0000005b, 0x00000001, 0x00000025, 0x0000004b, 0x00000054, 0x0007000c, 0x0000001f, 0x0000005c,
+-    0x00000001, 0x00000025, 0x00000058, 0x0000005b, 0x0007000c, 0x0000001f, 0x00000060, 0x00000001,
+-    0x00000028, 0x00000032, 0x0000003d, 0x0007000c, 0x0000001f, 0x00000063, 0x00000001, 0x00000028,
+-    0x0000004b, 0x00000054, 0x0007000c, 0x0000001f, 0x00000064, 0x00000001, 0x00000028, 0x00000060,
+-    0x00000063, 0x0007000c, 0x0000001f, 0x00000068, 0x00000001, 0x00000025, 0x0000005c, 0x00000042,
+-    0x0005008e, 0x0000001f, 0x0000006b, 0x00000064, 0x00000069, 0x00050088, 0x0000001f, 0x0000006c,
+-    0x00000068, 0x0000006b, 0x0007000c, 0x0000001f, 0x00000071, 0x00000001, 0x00000028, 0x00000064,
+-    0x00000042, 0x00050083, 0x0000001f, 0x00000073, 0x000000b2, 0x00000071, 0x0005008e, 0x0000001f,
+-    0x00000075, 0x0000005c, 0x00000069, 0x00050083, 0x0000001f, 0x00000077, 0x00000075, 0x000000b3,
+-    0x00050088, 0x0000001f, 0x00000078, 0x00000073, 0x00000077, 0x0004007f, 0x0000001f, 0x0000007b,
+-    0x0000006c, 0x0007000c, 0x0000001f, 0x0000007d, 0x00000001, 0x00000028, 0x0000007b, 0x00000078,
+-    0x00050051, 0x00000006, 0x00000081, 0x0000007d, 0x00000000, 0x00050051, 0x00000006, 0x00000083,
+-    0x0000007d, 0x00000001, 0x00050051, 0x00000006, 0x00000086, 0x0000007d, 0x00000002, 0x0007000c,
+-    0x00000006, 0x00000087, 0x00000001, 0x00000028, 0x00000083, 0x00000086, 0x0007000c, 0x00000006,
+-    0x00000088, 0x00000001, 0x00000028, 0x00000081, 0x00000087, 0x0007000c, 0x00000006, 0x00000089,
+-    0x00000001, 0x00000025, 0x00000088, 0x00000028, 0x0007000c, 0x00000006, 0x0000008a, 0x00000001,
+-    0x00000028, 0x0000007f, 0x00000089, 0x00060041, 0x0000008d, 0x0000008e, 0x0000000d, 0x0000008c,
+-    0x00000036, 0x0004003d, 0x00000006, 0x0000008f, 0x0000008e, 0x00050083, 0x00000006, 0x00000090,
+-    0x0000006e, 0x0000008f, 0x00050085, 0x00000006, 0x00000091, 0x0000008b, 0x00000090, 0x0006000c,
+-    0x00000006, 0x00000092, 0x00000001, 0x0000001d, 0x00000091, 0x00050085, 0x00000006, 0x00000093,
+-    0x0000008a, 0x00000092, 0x00050081, 0x0000001f, 0x00000099, 0x00000032, 0x0000003d, 0x00050081,
+-    0x0000001f, 0x0000009b, 0x00000099, 0x00000054, 0x00050081, 0x0000001f, 0x0000009d, 0x0000009b,
+-    0x0000004b, 0x0005008e, 0x0000001f, 0x0000009e, 0x0000009d, 0x00000093, 0x00050081, 0x0000001f,
+-    0x000000a0, 0x0000009e, 0x00000042, 0x0008000c, 0x00000006, 0x000000a3, 0x00000001, 0x00000032,
+-    0x00000069, 0x00000093, 0x0000006e, 0x00060050, 0x0000001f, 0x000000a4, 0x000000a3, 0x000000a3,
+-    0x000000a3, 0x00050088, 0x0000001f, 0x000000a5, 0x000000a0, 0x000000a4, 0x00050051, 0x00000006,
+-    0x000000a6, 0x000000a5, 0x00000000, 0x00050051, 0x00000006, 0x000000a7, 0x000000a5, 0x00000001,
+-    0x00050051, 0x00000006, 0x000000a8, 0x000000a5, 0x00000002, 0x00070050, 0x0000000a, 0x000000a9,
+-    0x000000a6, 0x000000a7, 0x000000a8, 0x0000006e, 0x0003003e, 0x00000095, 0x000000a9, 0x000100fd,
+-    0x00010038,
++    0x0007000f, 0x00000004, 0x00000004, 0x6e69616d, 0x00000000, 0x0000002f, 0x00000130, 0x00030010,
++    0x00000004, 0x00000007, 0x00040047, 0x0000002f, 0x0000000b, 0x0000000f, 0x00050048, 0x00000032,
++    0x00000000, 0x00000023, 0x00000000, 0x00050048, 0x00000032, 0x00000001, 0x00000023, 0x00000010,
++    0x00050048, 0x00000032, 0x00000002, 0x00000023, 0x00000020, 0x00030047, 0x00000032, 0x00000002,
++    0x00040047, 0x000000a7, 0x00000022, 0x00000000, 0x00040047, 0x000000a7, 0x00000021, 0x00000001,
++    0x00030047, 0x00000124, 0x00000000, 0x00040047, 0x00000124, 0x00000022, 0x00000000, 0x00040047,
++    0x00000124, 0x00000021, 0x00000000, 0x00030047, 0x00000125, 0x00000000, 0x00030047, 0x00000127,
++    0x00000000, 0x00030047, 0x00000128, 0x00000000, 0x00030047, 0x00000130, 0x00000000, 0x00040047,
++    0x00000130, 0x0000001e, 0x00000000, 0x00030047, 0x00000132, 0x00000000, 0x00030047, 0x00000133,
++    0x00000000, 0x00030047, 0x00000134, 0x00000000, 0x00030047, 0x00000135, 0x00000000, 0x00030047,
++    0x0000013f, 0x00000000, 0x00030047, 0x00000140, 0x00000000, 0x00030047, 0x00000149, 0x00000000,
++    0x00030047, 0x0000014a, 0x00000000, 0x00030047, 0x00000152, 0x00000000, 0x00030047, 0x00000153,
++    0x00000000, 0x00030047, 0x0000015b, 0x00000000, 0x00030047, 0x0000015c, 0x00000000, 0x00030047,
++    0x00000160, 0x00000000, 0x00030047, 0x00000163, 0x00000000, 0x00030047, 0x00000164, 0x00000000,
++    0x00030047, 0x00000168, 0x00000000, 0x00030047, 0x0000016b, 0x00000000, 0x00030047, 0x0000016c,
++    0x00000000, 0x00030047, 0x00000170, 0x00000000, 0x00030047, 0x00000172, 0x00000000, 0x00030047,
++    0x00000173, 0x00000000, 0x00030047, 0x00000177, 0x00000000, 0x00030047, 0x00000179, 0x00000000,
++    0x00030047, 0x0000017b, 0x00000000, 0x00030047, 0x0000017d, 0x00000000, 0x00030047, 0x0000017e,
++    0x00000000, 0x00030047, 0x00000181, 0x00000000, 0x00030047, 0x00000183, 0x00000000, 0x00030047,
++    0x00000187, 0x00000000, 0x00030047, 0x00000189, 0x00000000, 0x00030047, 0x0000018b, 0x00000000,
++    0x00030047, 0x0000018c, 0x00000000, 0x00030047, 0x0000018d, 0x00000000, 0x00030047, 0x0000018e,
++    0x00000000, 0x00030047, 0x0000018f, 0x00000000, 0x00030047, 0x0000019a, 0x00000000, 0x00030047,
++    0x0000019c, 0x00000000, 0x00030047, 0x0000019e, 0x00000000, 0x00030047, 0x0000019f, 0x00000000,
++    0x00030047, 0x000001a1, 0x00000000, 0x00030047, 0x000001a4, 0x00000000, 0x00030047, 0x000001a5,
++    0x00000000, 0x00030047, 0x000001a6, 0x00000000, 0x00030047, 0x000001a7, 0x00000000, 0x00030047,
++    0x000001a8, 0x00000000, 0x00030047, 0x000001a9, 0x00000000, 0x00030047, 0x000001aa, 0x00000000,
++    0x00030047, 0x0000005f, 0x00000000, 0x00030047, 0x000000c9, 0x00000000, 0x00030047, 0x000000c9,
++    0x00000000, 0x00030047, 0x000000bb, 0x00000000, 0x00030047, 0x000000b2, 0x00000000, 0x00020013,
++    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x0004002b,
++    0x00000006, 0x0000000e, 0x3f800000, 0x0004002b, 0x00000006, 0x00000014, 0x40800000, 0x0004002b,
++    0x00000006, 0x0000001a, 0x358637bd, 0x0004002b, 0x00000006, 0x0000001c, 0x40000000, 0x0004002b,
++    0x00000006, 0x00000026, 0x00000000, 0x00040017, 0x0000002a, 0x00000006, 0x00000002, 0x00040017,
++    0x0000002d, 0x00000006, 0x00000004, 0x00040020, 0x0000002e, 0x00000001, 0x0000002d, 0x0004003b,
++    0x0000002e, 0x0000002f, 0x00000001, 0x0005001e, 0x00000032, 0x0000002d, 0x0000002d, 0x0000002d,
++    0x00040020, 0x00000033, 0x00000009, 0x00000032, 0x0004003b, 0x00000033, 0x00000034, 0x00000009,
++    0x00040015, 0x00000035, 0x00000020, 0x00000001, 0x0004002b, 0x00000035, 0x00000036, 0x00000000,
++    0x00040020, 0x00000037, 0x00000009, 0x0000002d, 0x0004002b, 0x00000035, 0x00000046, 0x00000001,
++    0x00040015, 0x00000047, 0x00000020, 0x00000000, 0x0004002b, 0x00000047, 0x00000048, 0x00000001,
++    0x00040020, 0x00000049, 0x00000009, 0x00000006, 0x0004002b, 0x00000006, 0x0000004c, 0x3f000000,
++    0x00020014, 0x0000004d, 0x0004002b, 0x00000047, 0x00000052, 0x00000000, 0x0004002b, 0x00000006,
++    0x0000005e, 0xbea3d70a, 0x0004002b, 0x00000006, 0x0000005f, 0x3ea3d70a, 0x0004002b, 0x00000035,
++    0x0000006d, 0x00000002, 0x0004002b, 0x00000006, 0x00000071, 0x3c23d70a, 0x0005002c, 0x0000002a,
++    0x00000072, 0x00000071, 0x00000071, 0x0004002b, 0x00000047, 0x00000080, 0x00000002, 0x0004002b,
++    0x00000006, 0x00000083, 0x3089705f, 0x0004002b, 0x00000006, 0x0000008b, 0x3eb851ec, 0x0005002c,
++    0x0000002a, 0x0000009f, 0x00000026, 0x00000026, 0x0004002b, 0x00000006, 0x000000a0, 0x3f7fffef,
++    0x0005002c, 0x0000002a, 0x000000a1, 0x000000a0, 0x000000a0, 0x00090019, 0x000000a4, 0x00000006,
++    0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001b, 0x000000a5,
++    0x000000a4, 0x00040020, 0x000000a6, 0x00000000, 0x000000a5, 0x0004003b, 0x000000a6, 0x000000a7,
++    0x00000000, 0x0004002b, 0x00000006, 0x000000b1, 0x43fa0000, 0x0004002b, 0x00000006, 0x000000b2,
++    0x461c4000, 0x0004002b, 0x00000006, 0x000000b4, 0x461c3fcd, 0x0004002b, 0x00000006, 0x000000bb,
++    0x3d4ccccd, 0x0004002b, 0x00000006, 0x000000be, 0x41a00000, 0x0004002b, 0x00000006, 0x000000c2,
++    0x3c888889, 0x0004002b, 0x00000047, 0x000000c4, 0x00000003, 0x0004002b, 0x00000006, 0x000000c8,
++    0xc2700000, 0x0004002b, 0x00000006, 0x000000c9, 0x42700000, 0x0004002b, 0x00000006, 0x000000ce,
++    0xbf800000, 0x0004002b, 0x00000006, 0x000000ed, 0x40400000, 0x0005002c, 0x0000002a, 0x00000111,
++    0x0000000e, 0x0000000e, 0x00040017, 0x00000121, 0x00000006, 0x00000003, 0x0004003b, 0x000000a6,
++    0x00000124, 0x00000000, 0x0004002b, 0x00000006, 0x0000012b, 0x3a83126f, 0x00040020, 0x0000012f,
++    0x00000003, 0x0000002d, 0x0004003b, 0x0000012f, 0x00000130, 0x00000003, 0x0004002b, 0x00000006,
++    0x00000185, 0xbe400000, 0x0004002b, 0x00000006, 0x00000190, 0xc0000000, 0x0005002c, 0x0000002a,
++    0x000001e4, 0x0000004c, 0x0000004c, 0x0006002c, 0x00000121, 0x000001e5, 0x0000000e, 0x0000000e,
++    0x0000000e, 0x0006002c, 0x00000121, 0x000001e6, 0x00000014, 0x00000014, 0x00000014, 0x00050036,
++    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x000300f7, 0x000001ac,
++    0x00000000, 0x000300fb, 0x00000052, 0x000001ad, 0x000200f8, 0x000001ad, 0x0004003d, 0x0000002d,
++    0x00000030, 0x0000002f, 0x0007004f, 0x0000002a, 0x00000031, 0x00000030, 0x00000030, 0x00000000,
++    0x00000001, 0x00050041, 0x00000037, 0x00000038, 0x00000034, 0x00000036, 0x0004003d, 0x0000002d,
++    0x00000039, 0x00000038, 0x0007004f, 0x0000002a, 0x0000003a, 0x00000039, 0x00000039, 0x00000000,
++    0x00000001, 0x00050083, 0x0000002a, 0x0000003b, 0x00000031, 0x0000003a, 0x0007004f, 0x0000002a,
++    0x0000003e, 0x00000039, 0x00000039, 0x00000002, 0x00000003, 0x00050085, 0x0000002a, 0x0000003f,
++    0x0000003b, 0x0000003e, 0x00060041, 0x00000049, 0x0000004a, 0x00000034, 0x00000046, 0x00000048,
++    0x0004003d, 0x00000006, 0x0000004b, 0x0000004a, 0x000500ba, 0x0000004d, 0x0000004e, 0x0000004b,
++    0x0000004c, 0x000300f7, 0x00000050, 0x00000000, 0x000400fa, 0x0000004e, 0x0000004f, 0x00000050,
++    0x000200f8, 0x0000004f, 0x00050051, 0x00000006, 0x00000054, 0x0000003f, 0x00000000, 0x0007000c,
++    0x00000006, 0x00000055, 0x00000001, 0x00000030, 0x0000004c, 0x00000054, 0x00050085, 0x00000006,
++    0x00000059, 0x00000054, 0x0000001c, 0x0006000c, 0x00000006, 0x0000005a, 0x00000001, 0x0000000a,
++    0x00000059, 0x000500ba, 0x0000004d, 0x0000005d, 0x00000055, 0x0000004c, 0x000600a9, 0x00000006,
++    0x00000060, 0x0000005d, 0x0000005e, 0x0000005f, 0x00050081, 0x00000006, 0x000001b6, 0x0000000e,
++    0x00000060, 0x00050085, 0x00000006, 0x000001bb, 0x00000014, 0x00000060, 0x00050085, 0x00000006,
++    0x000001bd, 0x000001bb, 0x0000005a, 0x0004007f, 0x00000006, 0x000001e7, 0x000001bd, 0x0008000c,
++    0x00000006, 0x000001be, 0x00000001, 0x00000032, 0x000001b6, 0x000001b6, 0x000001e7, 0x0007000c,
++    0x00000006, 0x000001bf, 0x00000001, 0x00000028, 0x000001be, 0x0000001a, 0x00050085, 0x00000006,
++    0x000001c1, 0x0000001c, 0x0000005a, 0x0006000c, 0x00000006, 0x000001c5, 0x00000001, 0x0000001f,
++    0x000001bf, 0x00050081, 0x00000006, 0x000001c6, 0x000001b6, 0x000001c5, 0x0007000c, 0x00000006,
++    0x000001c7, 0x00000001, 0x00000028, 0x000001c6, 0x0000001a, 0x00050088, 0x00000006, 0x000001c8,
++    0x000001c1, 0x000001c7, 0x0008000c, 0x00000006, 0x000001c9, 0x00000001, 0x0000002b, 0x000001c8,
++    0x00000026, 0x0000000e, 0x00050051, 0x00000006, 0x0000006a, 0x0000003f, 0x00000001, 0x00050050,
++    0x0000002a, 0x0000006b, 0x000001c9, 0x0000006a, 0x00050041, 0x00000037, 0x0000006e, 0x00000034,
++    0x0000006d, 0x0004003d, 0x0000002d, 0x0000006f, 0x0000006e, 0x0007004f, 0x0000002a, 0x00000070,
++    0x0000006f, 0x0000006f, 0x00000002, 0x00000003, 0x0007000c, 0x0000002a, 0x00000073, 0x00000001,
++    0x00000028, 0x00000070, 0x00000072, 0x00050083, 0x0000002a, 0x00000077, 0x0000006b, 0x000001e4,
++    0x0008000c, 0x0000002a, 0x0000007b, 0x00000001, 0x00000032, 0x00000077, 0x00000073, 0x000001e4,
++    0x00060041, 0x00000049, 0x00000081, 0x00000034, 0x00000036, 0x00000080, 0x0004003d, 0x00000006,
++    0x00000082, 0x00000081, 0x0007000c, 0x00000006, 0x00000084, 0x00000001, 0x00000028, 0x00000082,
++    0x00000083, 0x00050088, 0x00000006, 0x00000085, 0x0000004c, 0x00000084, 0x00050085, 0x00000006,
++    0x00000089, 0x0000005a, 0x00000085, 0x0008000c, 0x00000006, 0x00000090, 0x00000001, 0x00000032,
++    0x00000190, 0x000001c9, 0x0000000e, 0x0008000c, 0x00000006, 0x00000092, 0x00000001, 0x00000032,
++    0x00000060, 0x00000090, 0x0000000e, 0x0007000c, 0x00000006, 0x00000093, 0x00000001, 0x00000028,
++    0x0000008b, 0x00000092, 0x00060041, 0x00000049, 0x00000094, 0x00000034, 0x00000046, 0x00000080,
++    0x0004003d, 0x00000006, 0x00000095, 0x00000094, 0x000500ba, 0x0000004d, 0x00000096, 0x00000095,
++    0x0000004c, 0x000300f7, 0x00000098, 0x00000000, 0x000400fa, 0x00000096, 0x00000097, 0x00000098,
++    0x000200f8, 0x00000097, 0x0007004f, 0x0000002a, 0x0000009d, 0x0000006f, 0x0000006f, 0x00000000,
++    0x00000001, 0x00050085, 0x0000002a, 0x0000009e, 0x0000007b, 0x0000009d, 0x0008000c, 0x0000002a,
++    0x000000a2, 0x00000001, 0x0000002b, 0x0000009e, 0x0000009f, 0x000000a1, 0x0004003d, 0x000000a5,
++    0x000000a8, 0x000000a7, 0x00070058, 0x0000002d, 0x000000aa, 0x000000a8, 0x000000a2, 0x00000002,
++    0x00000026, 0x00050051, 0x00000006, 0x000000ab, 0x000000aa, 0x00000000, 0x00050083, 0x00000006,
++    0x000000ae, 0x0000000e, 0x000000ab, 0x0008000c, 0x00000006, 0x000000af, 0x00000001, 0x0000002b,
++    0x000000ae, 0x00000026, 0x0000000e, 0x0004007f, 0x00000006, 0x000001e9, 0x000000af, 0x0008000c,
++    0x00000006, 0x000000b6, 0x00000001, 0x00000032, 0x000001e9, 0x000000b4, 0x000000b2, 0x0007000c,
++    0x00000006, 0x000000b7, 0x00000001, 0x00000028, 0x000000b6, 0x0000001a, 0x00050088, 0x00000006,
++    0x000000b8, 0x000000b1, 0x000000b7, 0x0007000c, 0x00000006, 0x000000bc, 0x00000001, 0x00000028,
++    0x000000b8, 0x000000bb, 0x00050088, 0x00000006, 0x000000bd, 0x0000000e, 0x000000bc, 0x0007000c,
++    0x00000006, 0x000000bf, 0x00000001, 0x00000025, 0x000000bd, 0x000000be, 0x00050083, 0x00000006,
++    0x000000c3, 0x000000bf, 0x000000c2, 0x00060041, 0x00000049, 0x000000c5, 0x00000034, 0x00000046,
++    0x000000c4, 0x0004003d, 0x00000006, 0x000000c6, 0x000000c5, 0x00050085, 0x00000006, 0x000000c7,
++    0x000000c3, 0x000000c6, 0x0008000c, 0x00000006, 0x000000ca, 0x00000001, 0x0000002b, 0x000000c7,
++    0x000000c8, 0x000000c9, 0x000600a9, 0x00000006, 0x000000cf, 0x0000005d, 0x0000000e, 0x000000ce,
++    0x00050085, 0x00000006, 0x000000d1, 0x000000cf, 0x000000ca, 0x000500be, 0x0000004d, 0x000000d4,
++    0x000000d1, 0x00000026, 0x000300f7, 0x000000d7, 0x00000000, 0x000400fa, 0x000000d4, 0x000000d6,
++    0x000000dc, 0x000200f8, 0x000000d6, 0x00050083, 0x00000006, 0x000000d9, 0x00000085, 0x0000000e,
++    0x0004007f, 0x00000006, 0x000001ea, 0x0000005a, 0x0008000c, 0x00000006, 0x000000db, 0x00000001,
++    0x00000032, 0x000001ea, 0x00000085, 0x000000d9, 0x000200f9, 0x000000d7, 0x000200f8, 0x000000dc,
++    0x000200f9, 0x000000d7, 0x000200f8, 0x000000d7, 0x000700f5, 0x00000006, 0x000001de, 0x000000db,
++    0x000000d6, 0x00000089, 0x000000dc, 0x0006000c, 0x00000006, 0x000000e1, 0x00000001, 0x00000004,
++    0x000000d1, 0x00050085, 0x00000006, 0x000000e2, 0x000000e1, 0x0000001c, 0x0007000c, 0x00000006,
++    0x000000e3, 0x00000001, 0x00000028, 0x000000e2, 0x0000000e, 0x00050088, 0x00000006, 0x000000e7,
++    0x000001de, 0x000000e3, 0x0008000c, 0x00000006, 0x000000e8, 0x00000001, 0x0000002b, 0x000000e7,
++    0x00000026, 0x0000000e, 0x00050085, 0x00000006, 0x000000ec, 0x000000e8, 0x000000e8, 0x0008000c,
++    0x00000006, 0x000000f0, 0x00000001, 0x00000032, 0x00000190, 0x000000e8, 0x000000ed, 0x00050085,
++    0x00000006, 0x000000f1, 0x000000ec, 0x000000f0, 0x00050085, 0x00000006, 0x000000f9, 0x000000d1,
++    0x000000f1, 0x00050085, 0x00000006, 0x000000fc, 0x00000085, 0x00000093, 0x00050088, 0x00000006,
++    0x000000fd, 0x000000f9, 0x000000fc, 0x00050081, 0x00000006, 0x000000fe, 0x000001c9, 0x000000fd,
++    0x00050083, 0x00000006, 0x00000101, 0x0000000e, 0x00000084, 0x0008000c, 0x00000006, 0x00000102,
++    0x00000001, 0x0000002b, 0x000000fe, 0x00000084, 0x00000101, 0x000200f9, 0x00000098, 0x000200f8,
++    0x00000098, 0x000700f5, 0x00000006, 0x000001df, 0x000001c9, 0x0000004f, 0x00000102, 0x000000d7,
++    0x00050083, 0x00000006, 0x00000104, 0x000001df, 0x0000004c, 0x00050051, 0x00000006, 0x00000106,
++    0x00000073, 0x00000000, 0x0008000c, 0x00000006, 0x00000108, 0x00000001, 0x00000032, 0x00000104,
++    0x00000106, 0x0000004c, 0x00050083, 0x00000006, 0x0000010b, 0x0000006a, 0x0000004c, 0x00050051,
++    0x00000006, 0x0000010d, 0x00000073, 0x00000001, 0x0008000c, 0x00000006, 0x0000010f, 0x00000001,
++    0x00000032, 0x0000010b, 0x0000010d, 0x0000004c, 0x00050050, 0x0000002a, 0x00000110, 0x00000108,
++    0x0000010f, 0x0008000c, 0x0000002a, 0x00000112, 0x00000001, 0x0000002b, 0x00000110, 0x0000009f,
++    0x00000111, 0x00050051, 0x00000006, 0x00000114, 0x00000039, 0x00000002, 0x00050085, 0x00000006,
++    0x00000115, 0x00000114, 0x0000001c, 0x00050085, 0x00000006, 0x00000119, 0x00000106, 0x00000093,
++    0x00050088, 0x00000006, 0x0000011a, 0x00000115, 0x00000119, 0x00050051, 0x00000006, 0x0000011c,
++    0x00000039, 0x00000003, 0x00050088, 0x00000006, 0x0000011f, 0x0000011c, 0x0000010d, 0x00050050,
++    0x0000002a, 0x00000120, 0x0000011a, 0x0000011f, 0x000200f9, 0x00000050, 0x000200f8, 0x00000050,
++    0x000700f5, 0x0000002a, 0x000001e3, 0x0000003e, 0x000001ad, 0x00000120, 0x00000098, 0x000700f5,
++    0x0000002a, 0x000001e2, 0x0000003f, 0x000001ad, 0x00000112, 0x00000098, 0x0004003d, 0x000000a5,
++    0x00000125, 0x00000124, 0x00070058, 0x0000002d, 0x00000127, 0x00000125, 0x000001e2, 0x00000002,
++    0x00000026, 0x0008004f, 0x00000121, 0x00000128, 0x00000127, 0x00000127, 0x00000000, 0x00000001,
++    0x00000002, 0x00060041, 0x00000049, 0x00000129, 0x00000034, 0x00000046, 0x00000052, 0x0004003d,
++    0x00000006, 0x0000012a, 0x00000129, 0x000500bc, 0x0000004d, 0x0000012c, 0x0000012a, 0x0000012b,
++    0x000300f7, 0x0000012e, 0x00000000, 0x000400fa, 0x0000012c, 0x0000012d, 0x0000012e, 0x000200f8,
++    0x0000012d, 0x00050051, 0x00000006, 0x00000132, 0x00000127, 0x00000000, 0x00050051, 0x00000006,
++    0x00000133, 0x00000127, 0x00000001, 0x00050051, 0x00000006, 0x00000134, 0x00000127, 0x00000002,
++    0x00070050, 0x0000002d, 0x00000135, 0x00000132, 0x00000133, 0x00000134, 0x0000000e, 0x0003003e,
++    0x00000130, 0x00000135, 0x000200f9, 0x000001ac, 0x000200f8, 0x0000012e, 0x00050051, 0x00000006,
++    0x0000013b, 0x000001e3, 0x00000001, 0x0004007f, 0x00000006, 0x0000013c, 0x0000013b, 0x00050050,
++    0x0000002a, 0x0000013d, 0x00000026, 0x0000013c, 0x00050081, 0x0000002a, 0x0000013e, 0x000001e2,
++    0x0000013d, 0x00070058, 0x0000002d, 0x0000013f, 0x00000125, 0x0000013e, 0x00000002, 0x00000026,
++    0x0008004f, 0x00000121, 0x00000140, 0x0000013f, 0x0000013f, 0x00000000, 0x00000001, 0x00000002,
++    0x00050051, 0x00000006, 0x00000145, 0x000001e3, 0x00000000, 0x0004007f, 0x00000006, 0x00000146,
++    0x00000145, 0x00050050, 0x0000002a, 0x00000147, 0x00000146, 0x00000026, 0x00050081, 0x0000002a,
++    0x00000148, 0x000001e2, 0x00000147, 0x00070058, 0x0000002d, 0x00000149, 0x00000125, 0x00000148,
++    0x00000002, 0x00000026, 0x0008004f, 0x00000121, 0x0000014a, 0x00000149, 0x00000149, 0x00000000,
++    0x00000001, 0x00000002, 0x00050050, 0x0000002a, 0x00000150, 0x00000145, 0x00000026, 0x00050081,
++    0x0000002a, 0x00000151, 0x000001e2, 0x00000150, 0x00070058, 0x0000002d, 0x00000152, 0x00000125,
++    0x00000151, 0x00000002, 0x00000026, 0x0008004f, 0x00000121, 0x00000153, 0x00000152, 0x00000152,
++    0x00000000, 0x00000001, 0x00000002, 0x00050050, 0x0000002a, 0x00000159, 0x00000026, 0x0000013b,
++    0x00050081, 0x0000002a, 0x0000015a, 0x000001e2, 0x00000159, 0x00070058, 0x0000002d, 0x0000015b,
++    0x00000125, 0x0000015a, 0x00000002, 0x00000026, 0x0008004f, 0x00000121, 0x0000015c, 0x0000015b,
++    0x0000015b, 0x00000000, 0x00000001, 0x00000002, 0x0007000c, 0x00000121, 0x00000160, 0x00000001,
++    0x00000025, 0x00000140, 0x0000014a, 0x0007000c, 0x00000121, 0x00000163, 0x00000001, 0x00000025,
++    0x00000153, 0x0000015c, 0x0007000c, 0x00000121, 0x00000164, 0x00000001, 0x00000025, 0x00000160,
++    0x00000163, 0x0007000c, 0x00000121, 0x00000168, 0x00000001, 0x00000028, 0x00000140, 0x0000014a,
++    0x0007000c, 0x00000121, 0x0000016b, 0x00000001, 0x00000028, 0x00000153, 0x0000015c, 0x0007000c,
++    0x00000121, 0x0000016c, 0x00000001, 0x00000028, 0x00000168, 0x0000016b, 0x0007000c, 0x00000121,
++    0x00000170, 0x00000001, 0x00000025, 0x00000164, 0x00000128, 0x0005008e, 0x00000121, 0x00000172,
++    0x0000016c, 0x00000014, 0x00050088, 0x00000121, 0x00000173, 0x00000170, 0x00000172, 0x0007000c,
++    0x00000121, 0x00000177, 0x00000001, 0x00000028, 0x0000016c, 0x00000128, 0x00050083, 0x00000121,
++    0x00000179, 0x000001e5, 0x00000177, 0x0005008e, 0x00000121, 0x0000017b, 0x00000164, 0x00000014,
++    0x00050083, 0x00000121, 0x0000017d, 0x0000017b, 0x000001e6, 0x00050088, 0x00000121, 0x0000017e,
++    0x00000179, 0x0000017d, 0x0004007f, 0x00000121, 0x00000181, 0x00000173, 0x0007000c, 0x00000121,
++    0x00000183, 0x00000001, 0x00000028, 0x00000181, 0x0000017e, 0x00050051, 0x00000006, 0x00000187,
++    0x00000183, 0x00000000, 0x00050051, 0x00000006, 0x00000189, 0x00000183, 0x00000001, 0x00050051,
++    0x00000006, 0x0000018b, 0x00000183, 0x00000002, 0x0007000c, 0x00000006, 0x0000018c, 0x00000001,
++    0x00000028, 0x00000189, 0x0000018b, 0x0007000c, 0x00000006, 0x0000018d, 0x00000001, 0x00000028,
++    0x00000187, 0x0000018c, 0x0007000c, 0x00000006, 0x0000018e, 0x00000001, 0x00000025, 0x0000018d,
++    0x00000026, 0x0007000c, 0x00000006, 0x0000018f, 0x00000001, 0x00000028, 0x00000185, 0x0000018e,
++    0x00050083, 0x00000006, 0x00000193, 0x0000000e, 0x0000012a, 0x00050085, 0x00000006, 0x00000194,
++    0x00000190, 0x00000193, 0x0006000c, 0x00000006, 0x00000195, 0x00000001, 0x0000001d, 0x00000194,
++    0x00050085, 0x00000006, 0x00000196, 0x0000018f, 0x00000195, 0x00050081, 0x00000121, 0x0000019a,
++    0x00000140, 0x0000014a, 0x00050081, 0x00000121, 0x0000019c, 0x0000019a, 0x0000015c, 0x00050081,
++    0x00000121, 0x0000019e, 0x0000019c, 0x00000153, 0x0005008e, 0x00000121, 0x0000019f, 0x0000019e,
++    0x00000196, 0x00050081, 0x00000121, 0x000001a1, 0x0000019f, 0x00000128, 0x0008000c, 0x00000006,
++    0x000001a4, 0x00000001, 0x00000032, 0x00000014, 0x00000196, 0x0000000e, 0x00060050, 0x00000121,
++    0x000001a5, 0x000001a4, 0x000001a4, 0x000001a4, 0x00050088, 0x00000121, 0x000001a6, 0x000001a1,
++    0x000001a5, 0x00050051, 0x00000006, 0x000001a7, 0x000001a6, 0x00000000, 0x00050051, 0x00000006,
++    0x000001a8, 0x000001a6, 0x00000001, 0x00050051, 0x00000006, 0x000001a9, 0x000001a6, 0x00000002,
++    0x00070050, 0x0000002d, 0x000001aa, 0x000001a7, 0x000001a8, 0x000001a9, 0x0000000e, 0x0003003e,
++    0x00000130, 0x000001aa, 0x000200f9, 0x000001ac, 0x000200f8, 0x000001ac, 0x000100fd, 0x00010038,
+ };
+diff --git a/runtime/gpu/vulkan/sharpen.cpp b/runtime/gpu/vulkan/sharpen.cpp
+index 15033d6..bffeca2 100644
+--- a/runtime/gpu/vulkan/sharpen.cpp
++++ b/runtime/gpu/vulkan/sharpen.cpp
+@@ -24,6 +24,7 @@ namespace
+     {
+         float place[4];
+         float params[4];
++        float stereo[4];
+     };
+ 
+     // The percent asked for. Unread until the first frame, which takes the
+@@ -45,11 +46,12 @@ namespace
+         VkPipelineLayout layout = VK_NULL_HANDLE;
+         VkPipeline pipeline = VK_NULL_HANDLE;
+         VkSampler sampler = VK_NULL_HANDLE;
++        VkSampler depthSampler = VK_NULL_HANDLE;
+         VkDescriptorPool pool = VK_NULL_HANDLE;
+         VkDescriptorSet sets[kSlots]{};
+         PFN_vkCmdBeginRenderingKHR beginRendering = nullptr;
+         PFN_vkCmdEndRenderingKHR endRendering = nullptr;
+-        std::vector<View> frames, targets;
++        std::vector<View> frames, depths, targets;
+         uint32_t said = 0;   // the percent the log last named
+     };
+     State g;
+@@ -88,13 +90,13 @@ namespace
+ 
+     bool MakePipeline()
+     {
+-        VkDescriptorSetLayoutBinding binding{};
+-        binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+-        binding.descriptorCount = 1;
+-        binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
++        const VkDescriptorSetLayoutBinding bindings[2] = {
++            { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
++            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
++        };
+         VkDescriptorSetLayoutCreateInfo setInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+-        setInfo.bindingCount = 1;
+-        setInfo.pBindings = &binding;
++        setInfo.bindingCount = 2;
++        setInfo.pBindings = bindings;
+         if (!Check(vkCreateDescriptorSetLayout(g.device, &setInfo, nullptr, &g.setLayout), "the set layout"))
+             return false;
+ 
+@@ -170,8 +172,10 @@ namespace
+         sampler.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+         sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+         if (!Check(vkCreateSampler(g.device, &sampler, nullptr, &g.sampler), "the sampler")) return false;
++        sampler.magFilter = sampler.minFilter = VK_FILTER_NEAREST;
++        if (!Check(vkCreateSampler(g.device, &sampler, nullptr, &g.depthSampler), "the depth sampler")) return false;
+ 
+-        VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSlots };
++        VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * kSlots };
+         VkDescriptorPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+         poolInfo.maxSets = kSlots;
+         poolInfo.poolSizeCount = 1;
+@@ -196,9 +200,11 @@ namespace
+     {
+         if (!g.device) return;
+         DestroyViews(g.frames);
++        DestroyViews(g.depths);
+         DestroyViews(g.targets);
+         if (g.pool) vkDestroyDescriptorPool(g.device, g.pool, nullptr);
+         if (g.sampler) vkDestroySampler(g.device, g.sampler, nullptr);
++        if (g.depthSampler) vkDestroySampler(g.device, g.depthSampler, nullptr);
+         if (g.pipeline) vkDestroyPipeline(g.device, g.pipeline, nullptr);
+         if (g.layout) vkDestroyPipelineLayout(g.device, g.layout, nullptr);
+         if (g.setLayout) vkDestroyDescriptorSetLayout(g.device, g.setLayout, nullptr);
+@@ -227,7 +233,7 @@ namespace
+         return true;
+     }
+ 
+-    VkImageView ViewOf(std::vector<View>& views, VkImage image, VkFormat format)
++    VkImageView ViewOf(std::vector<View>& views, VkImage image, VkFormat format, VkImageAspectFlags aspect)
+     {
+         for (const View& view : views)
+             if (view.image == image) return view.view;
+@@ -235,7 +241,7 @@ namespace
+         info.image = image;
+         info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+         info.format = format;
+-        info.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
++        info.subresourceRange = { aspect, 0, 1, 0, 1 };
+         VkImageView view = VK_NULL_HANDLE;
+         if (!Check(vkCreateImageView(g.device, &info, nullptr, &view), "a view")) return VK_NULL_HANDLE;
+         views.push_back({ image, view });
+@@ -258,21 +264,37 @@ bool vk::sharpen::Record(const Draw& draw)
+         if (percent) LOGI("sharpen: the frame goes to the window sharpened, %u%%", percent);
+         else LOGI("sharpen: the frame is copied to the window as it is");
+     }
+-    if (!percent || draw.slot >= kSlots || draw.to.x <= draw.from.x || draw.to.y <= draw.from.y) return false;
++    if ((!percent && !draw.stereo) || draw.slot >= kSlots || draw.to.x <= draw.from.x || draw.to.y <= draw.from.y)
++        return false;
+     if (!Create(draw.device, draw.targetFormat)) return false;
+-    const VkImageView frame = ViewOf(g.frames, draw.frame, kFrameFormat);
+-    const VkImageView target = ViewOf(g.targets, draw.target, draw.targetFormat);
++    const VkImageView frame = ViewOf(g.frames, draw.frame, kFrameFormat, VK_IMAGE_ASPECT_COLOR_BIT);
++    const VkImageView target = ViewOf(g.targets, draw.target, draw.targetFormat, VK_IMAGE_ASPECT_COLOR_BIT);
+     if (!frame || !target) return false;
+ 
++    const bool depthValid = draw.stereo && draw.depth && draw.depthFormat != VK_FORMAT_UNDEFINED &&
++                            draw.depthWidth && draw.depthHeight && draw.depthImageWidth && draw.depthImageHeight;
++    const VkImageView depth = depthValid
++        ? ViewOf(g.depths, draw.depth, draw.depthFormat, VK_IMAGE_ASPECT_DEPTH_BIT)
++        : frame;
++    if (!depth) return false;
++
+     const VkCommandBuffer commands = draw.commands;
+     const VkDescriptorSet set = g.sets[draw.slot];
+-    VkDescriptorImageInfo image{ g.sampler, frame, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+-    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+-    write.dstSet = set;
+-    write.descriptorCount = 1;
+-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+-    write.pImageInfo = &image;
+-    vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
++    VkDescriptorImageInfo images[2] = {
++        { g.sampler, frame, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
++        { depthValid ? g.depthSampler : g.sampler, depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
++    };
++    VkWriteDescriptorSet writes[2]{};
++    for (uint32_t i = 0; i < 2; ++i)
++    {
++        writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
++        writes[i].dstSet = set;
++        writes[i].dstBinding = i;
++        writes[i].descriptorCount = 1;
++        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
++        writes[i].pImageInfo = &images[i];
++    }
++    vkUpdateDescriptorSets(g.device, 2, writes, 0, nullptr);
+ 
+     vk::util::Barrier(commands, draw.frame, VK_IMAGE_ASPECT_COLOR_BIT,
+                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+@@ -303,10 +325,17 @@ bool vk::sharpen::Record(const Draw& draw)
+     vkCmdSetViewport(commands, 0, 1, &viewport);
+     vkCmdSetScissor(commands, 0, 1, &place);
+     vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &set, 0, nullptr);
++    const float sourceAspect = draw.frameWidth && draw.frameHeight
++        ? float(draw.frameWidth) / float(draw.frameHeight) : 16.0f / 9.0f;
++    const float eyeAspect = float(place.extent.width) * 0.5f / float(place.extent.height);
++    const float cropX = draw.stereo && eyeAspect < sourceAspect ? eyeAspect / sourceAspect : 1.0f;
++    const float cropY = draw.stereo && eyeAspect > sourceAspect ? sourceAspect / eyeAspect : 1.0f;
+     const Push push{
+         { float(place.offset.x), float(place.offset.y), 1.0f / float(place.extent.width),
+           1.0f / float(place.extent.height) },
+-        { float(percent) / 100.0f, 0, 0, 0 },
++        { float(percent) / 100.0f, draw.stereo ? 1.0f : 0.0f, depthValid ? 1.0f : 0.0f, 60.0f },
++        { depthValid ? float(draw.depthWidth) / float(draw.depthImageWidth) : 1.0f,
++          depthValid ? float(draw.depthHeight) / float(draw.depthImageHeight) : 1.0f, cropX, cropY },
+     };
+     vkCmdPushConstants(commands, g.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+     vkCmdDraw(commands, 3, 1, 0, 0);
+@@ -326,7 +355,11 @@ bool vk::sharpen::Record(const Draw& draw)
+ void vk::sharpen::ForgetFrames()
+ {
+     std::lock_guard lock(g_lock);
+-    if (g.device) DestroyViews(g.frames);
++    if (g.device)
++    {
++        DestroyViews(g.frames);
++        DestroyViews(g.depths);
++    }
+ }
+ 
+ void vk::sharpen::ForgetTargets()
+diff --git a/runtime/gpu/vulkan/sharpen.h b/runtime/gpu/vulkan/sharpen.h
+index 13cbdc9..8f9a77f 100644
+--- a/runtime/gpu/vulkan/sharpen.h
++++ b/runtime/gpu/vulkan/sharpen.h
+@@ -17,7 +17,8 @@
+ namespace vk::sharpen
+ {
+     // What the renderer's finished frames are (renderer.cpp makes them,
+-    // sampled): the presenter hands over the image alone.
++    // sampled): the presenter hands over the image, and for AW VR a matching
++    // single-sampled scene-depth snapshot.
+     constexpr VkFormat kFrameFormat = VK_FORMAT_R8G8B8A8_UNORM;
+ 
+     // The sharpening in percent of the filter's most, 0 for none: in place
+@@ -33,6 +34,12 @@ namespace vk::sharpen
+         VkFormat targetFormat;
+         VkExtent2D extent;
+         VkImage frame;                // TRANSFER_SRC, and left so
++        uint32_t frameWidth = 0, frameHeight = 0;
++        VkImage depth = VK_NULL_HANDLE;
++        uint32_t depthWidth = 0, depthHeight = 0;
++        uint32_t depthImageWidth = 0, depthImageHeight = 0;
++        VkFormat depthFormat = VK_FORMAT_UNDEFINED;
++        bool stereo = false;
+         VkOffset2D from, to;          // the frame's place on the target
+     };
+     // The whole target: the frame sharpened into its place and black around

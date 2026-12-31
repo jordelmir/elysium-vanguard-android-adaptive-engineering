@@ -164,6 +164,14 @@ Las capturas del teléfono deben seguir mostrando dos regiones SBS. En dispositi
 
 Si el usuario prioriza el relieve, conserva como rollback el perfil de esa build que ya fusionó. Cambia una variable a la vez: eye order/signo, baseline/cap, foco, alignment, máscara y sharpening son controles diferentes. La fusión binocular sigue siendo el criterio funcional; si reaparece doble imagen, restaura el último perfil que fusionó. Los perfiles 60/60, 80/80, 120/120 y 180/180 documentados pertenecen a builds concretas; ninguno es un valor universal. Anota por separado renderer activo, captura SBS, FPS y reporte perceptual del usuario. Usa [stereo-evidence.yaml](../../templates/stereo-evidence.yaml) para registrar cada iteración.
 
+### Creación de APK y reparación del render
+
+Para construir una variante, lee [creación de APK y estéreo](references/creacion-apk-y-estereo.md). Identifica si hay fuente de cámara, depth del mismo frame o solo color. Usa la [referencia de shader](examples/stereo/reproject.frag) únicamente con un host que suministre esos recursos. Registra commit base, variante, firma local, hash de salida y qué se verificó en el dispositivo.
+
+Para errores gráficos, sigue [reparación de shaders](references/reparacion-shaders.md): compara normal/SBS en la misma escena, rastrea draw y bindings, regenera las variantes SPIR-V realmente incluidas y comprueba el renderer del mismo proceso. Una validación de bytecode no demuestra una reparación visual. Para ajustes globales consulta [Fold6](references/fold6-ajustes-de-sesion.md); distingue política guardada y frecuencia activa. El diagnóstico de lectura está en [fold6-doctor.sh](scripts/fold6-doctor.sh). La captura por paquete está en [capture_render_state.py](scripts/capture_render_state.py).
+
+Los [parches locales y manifiestos](patches/README.md) permiten recuperar rutas seleccionadas de cinco proyectos sobre sus commits base. Comprueba licencia, hash y aplicación en un checkout limpio. El exportador está en [export_graphics_patches.py](scripts/export_graphics_patches.py).
+
 ### 6. Maneja almacenamiento del juego con inventario
 
 Cuando la tarea sea liberar espacio, mide carpetas y tamaños reales antes de borrar. Distingue caché regenerable de datos guardados, partidas, archivos descargados y copia completa del juego. `Borrar caché` no equivale a `Borrar datos`. Para una carpeta de juego que el usuario pidió eliminar, confirma ruta y contenido, conserva una copia si la instrucción no exige borrado definitivo y nunca borres la categoría genérica “Otros” a ciegas. Informa cuánto espacio se liberó realmente y qué archivos se conservaron.
@@ -270,6 +278,11 @@ No subas “reportado” a “medido”. Una captura de un menú no prueba gamep
 Adjunta el registro resumido con campos de [`references/templates/evidence-record.yaml`](references/templates/evidence-record.yaml). Omite del informe público seriales ADB, hashes privados si no aportan reproducción, dumps completos, nombre de cuenta, rutas personales, saves y capturas de contenido con copyright.
 
 ## Referencias del proyecto
+
+- [Creación de APK y estéreo](references/creacion-apk-y-estereo.md)
+- [Reparación de shaders](references/reparacion-shaders.md)
+- [Ajustes de sesión Fold6](references/fold6-ajustes-de-sesion.md)
+- [Estado de proyectos y evidencia](references/estado-de-proyectos.md)
 
 - [`Informe reproducible de casos`](references/case-study.md)
 - [`Matriz automática de selección de flujo`](references/decision-matrix.md)

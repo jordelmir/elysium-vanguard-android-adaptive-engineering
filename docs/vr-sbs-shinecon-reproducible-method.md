@@ -1,5 +1,7 @@
 # Método reproducible: estéreo SBS 2.5D en Android y visor Shinecon
 
+Para integrar una variante en código, consulta [creación de APK y estéreo](creacion-apk-y-estereo.md) y [reparación de shaders](reparacion-shaders.md). La referencia GLSL no sustituye el presentador del juego.
+
 Fecha de consolidación: 2026-12-11. Dispositivo de referencia: HONOR Magic V2, panel interior y visor Shinecon de segunda generación. Esta guía reúne tres implementaciones distintas: DOOM Mobile basado en DOOM (2016), DOOM Eternal Android y Resident Evil 7 Recompiled. Los perfiles son históricos de sus propias builds; no los copies entre juegos.
 
 ## Resultado que sí describe el trabajo

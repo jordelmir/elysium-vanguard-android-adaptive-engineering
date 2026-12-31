@@ -1,0 +1,24 @@
+{
+  "base_commit": "2729e0f59dc3be338e9f42493720e95305fb7b92",
+  "project": "Elysium-Universal-Stereo-Engine-DOOM",
+  "scope": [
+    "dm/android/CMakeLists.txt",
+    "dm/android/app/build.gradle",
+    "dm/android/jni_android.c",
+    "dm/android/app/src/main/java/com/xiaoboluo/d2r/DoomGear.java",
+    "dm/android/app/src/main/java/com/xiaoboluo/d2r/CrashLog.java",
+    "dm/android/app/src/main/res/values/doom_settings.xml",
+    "dm/android/app/src/main/res/values-es/doom_settings.xml",
+    "dm/gfx/vulkan/engine/tu/sgsr2_convert.frag",
+    "dm/gfx/vulkan/engine/tu/sgsr2_upscale.frag",
+    "dm/gfx/vulkan/engine/tu/sgsr2_convert.frag.spv.inc",
+    "dm/gfx/vulkan/engine/tu/sgsr2_upscale.frag.spv.inc",
+    "dm/gfx/vulkan/engine/tu/sgsr2_upscale_hdr.frag.spv.inc",
+    "dm/gfx/vulkan/engine/xbg_tu.h",
+    "dm/android/tools/build_doom_stereo_clone.sh"
+  ],
+  "license_note": "GPL-3.0; see upstream LICENSE",
+  "patch_sha256": "483efe74c41a77caa5be3086c50565155a70b6efb34aa037a832e1bda213ea68",
+  "generated_shader_includes": "selected tracked text includes when changed",
+  "runtime_verified": false
+}

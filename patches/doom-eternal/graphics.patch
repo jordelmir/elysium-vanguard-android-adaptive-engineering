@@ -1,0 +1,2711 @@
+diff --git a/dm/android/CMakeLists.txt b/dm/android/CMakeLists.txt
+index c1eedf8..da724cf 100644
+--- a/dm/android/CMakeLists.txt
++++ b/dm/android/CMakeLists.txt
+@@ -22,6 +22,24 @@ if(DM_GAME STREQUAL "doom" OR DM_GAME STREQUAL "eternal")
+   add_compile_definitions(DM_GAME_DOOM=1)
+   if(DM_GAME STREQUAL "eternal")
+     add_compile_definitions(DM_GAME_ETERNAL=1)
++    option(DM_ETERNAL_STEREO "Build the isolated depth-reprojected SBS pilot for DOOM Eternal" OFF)
++    if(DM_ETERNAL_STEREO)
++      add_compile_definitions(DM_ETERNAL_STEREO=1)
++    endif()
++    option(DM_ETERNAL_STEREO_3D "Use the high-disparity DOOM Eternal 3D profile" OFF)
++    if(DM_ETERNAL_STEREO_3D)
++      if(NOT DM_ETERNAL_STEREO)
++        message(FATAL_ERROR "DM_ETERNAL_STEREO_3D requires DM_ETERNAL_STEREO=ON")
++      endif()
++      add_compile_definitions(DM_ETERNAL_STEREO_3D=1)
++    endif()
++    option(DM_ETERNAL_STEREO_3DMAX "Use the experimental extra-high-disparity DOOM Eternal 3D Max profile" OFF)
++    if(DM_ETERNAL_STEREO_3DMAX)
++      if(NOT DM_ETERNAL_STEREO_3D)
++        message(FATAL_ERROR "DM_ETERNAL_STEREO_3DMAX requires DM_ETERNAL_STEREO_3D=ON")
++      endif()
++      add_compile_definitions(DM_ETERNAL_STEREO_3DMAX=1)
++    endif()
+     # [route B] the shared native Vulkan core dm/gfx/vkn (from DOS2): its live modules build here (the rest stays DOS2-only until a package
+     # lifts it); DM_VK_NATIVE (dm/host/hle_etr_vkn.c, default 0) decides at run time whether any of it runs.
+     add_compile_definitions(DM_VKN_CORE=1)
+diff --git a/dm/android/app/build.gradle b/dm/android/app/build.gradle
+index a36acc7..102ab05 100644
+--- a/dm/android/app/build.gradle
++++ b/dm/android/app/build.gradle
+@@ -9,6 +9,9 @@
+ plugins { id 'com.android.application' }
+ 
+ def prebuilt = project.findProperty('dmPrebuiltJni')
++def dmEternalStereo = project.findProperty('dmEternalStereo') == '1' && project.findProperty('dmGame') == 'eternal'
++def dmEternalStereo3D = project.findProperty('dmEternalStereo3D') == '1' && dmEternalStereo
++def dmEternalStereo3DMax = project.findProperty('dmEternalStereo3DMax') == '1' && dmEternalStereo3D
+ 
+ // 启动文案取自统一中英表，生成目录只在 build 下，不入库。
+ // Startup text comes from the shared table; generated resources stay under build.
+@@ -16,8 +19,11 @@ def startupStrings = layout.buildDirectory.dir('generated/androidStrings')
+ def generateStartupStrings = tasks.register('generateStartupStrings', Exec) {
+     inputs.files('../tools/gen_strings.py', '../../i18n/ui_text.tsv', '../../ios/tools/dm_i18n.py')
+     outputs.dir(startupStrings)
+-    def appName = project.findProperty('dmGame') == 'doom' ? ['--app-name', 'DOOM Mobile'] : project.findProperty('dmGame') == 'eternal' ? ['--app-name', 'DOOM Eternal Mobile'] : []
++    def appName = dmEternalStereo3DMax ? ['--app-name', 'DOOM Eternal 3D Max'] : dmEternalStereo3D ? ['--app-name', 'DOOM Eternal 3D'] : dmEternalStereo ? ['--app-name', 'DOOM Eternal SBS'] : project.findProperty('dmGame') == 'doom' ? ['--app-name', 'DOOM Mobile'] : project.findProperty('dmGame') == 'eternal' ? ['--app-name', 'DOOM Eternal Mobile'] : []
+     inputs.property('dmGame', project.findProperty('dmGame') ?: 'd2r')
++    inputs.property('dmEternalStereo', dmEternalStereo)
++    inputs.property('dmEternalStereo3D', dmEternalStereo3D)
++    inputs.property('dmEternalStereo3DMax', dmEternalStereo3DMax)
+     commandLine([project.findProperty('dmPython') ?: 'python3', '../tools/gen_strings.py', '--output', startupStrings.get().asFile] + appName)
+ }
+ 
+@@ -52,7 +58,8 @@ android {
+         def relVer = project.findProperty('dmGame') == 'eternal' ? file('../eternal/VERSION').text.trim() : null
+         def relNum = relVer ? relVer.tokenize('.').collect { it as int } : null
+         versionCode relNum ? 100000 + relNum[0] * 10000 + relNum[1] * 100 + relNum[2] : 20001
+-        versionName(relVer ?: '2.0.1')
++        def stereoSuffix = dmEternalStereo3DMax ? '-3d-max' : dmEternalStereo3D ? '-3d' : dmEternalStereo ? '-stereo' : ''
++        versionName(relVer && stereoSuffix ? "${relVer}${stereoSuffix}" : relVer ?: '2.0.1')
+         ndk { abiFilters 'arm64-v8a' }
+         if (!prebuilt) externalNativeBuild { cmake {
+             arguments "-DDM_GEN_DIR=${project.findProperty('dmGenDir') ?: ''}"
+diff --git a/dm/android/vulkan_present.cpp b/dm/android/vulkan_present.cpp
+index 67adce0..3c3068d 100644
+--- a/dm/android/vulkan_present.cpp
++++ b/dm/android/vulkan_present.cpp
+@@ -11,6 +11,7 @@ extern "C" void dm_aperf_present_as(ANativeWindow*,float,int) __attribute__((wea
+ #include "../gfx/vulkan/nvn_vk.h"
+ #include "../gfx/xtrace.h"
+ #include "../gfx/vkn/vkn_present_plan.h"   // [ETERNAL route B 1.5 27.11] DM_VK_NATIVE_PRESENT_DIRECT: bars once, copy at 1:1
++#include "../gfx/vkn/vkn_mtf.h"            // clone-only depth input for the Eternal SBS presenter
+ #include "../gfx/vkn/vkn_qwait.h"   // [ETERNAL route B 5.5f.2 2.12] the GPU waits of present() without the queue lock
+ // [ETERNAL route B 5.5f.2] dm/gfx/vkn/vkn_mtf.c (weak: none without route B's core): GPU-waited gates opened / forced between those waits' slices
+ extern "C" void vkn_mtf_gate_tick(void) __attribute__((weak));
+@@ -629,9 +630,128 @@ bool record(VkCommandBuffer cmd,unsigned f,VkImage source,VkFormat format,uint32
+     return true;
+ }
+ }
++// Clone-only depth reprojection at the final Vulkan presenter. This is a single-camera 2.5D SBS view, not native
++// two-camera rendering. Every initialization/format/depth failure returns to the unmodified 2D present path.
++namespace eternal_stereo {
++#ifdef DM_ETERNAL_STEREO
++const uint32_t code[]={
++#include "shaders/stereo_sbs.comp.spv.inc"
++};
++struct Output { VkImage image{}; VkDeviceMemory memory{}; VkImageView view{}; uint32_t w=0,h=0; };
++struct Push { uint32_t src_w,src_h,depth_w,depth_h; float baseline_px,focus_units,max_px; uint32_t flags; };
++#ifdef DM_ETERNAL_STEREO_3DMAX
++// Keep 220 px available as the experimental ceiling, but start at the DOOM 2016
++// fusion-tested 60/60/60 profile. The earlier 220/120/220 default placed the
++// convergence target near the SBS seam and produced two unfusable images.
++constexpr float max_disparity_px=220.0f;
++int on=-1,reverse_z=-1,eye_swap=-1; float baseline_px=60.0f,focus_units=60.0f,max_px=60.0f;
++#elif defined(DM_ETERNAL_STEREO_3D)
++constexpr float max_disparity_px=120.0f;
++int on=-1,reverse_z=-1,eye_swap=-1; float baseline_px=120.0f,focus_units=90.0f,max_px=120.0f;
++#else
++constexpr float max_disparity_px=80.0f;
++int on=-1,reverse_z=-1,eye_swap=-1; float baseline_px=60.0f,focus_units=60.0f,max_px=60.0f;
++#endif
++VkDescriptorSetLayout set_layout{}; VkPipelineLayout layout{}; VkPipeline pipeline{}; VkDescriptorPool pool{}; VkDescriptorSet sets[2]{}; VkSampler sampler{};
++VkImageView color_views[2]{},depth_views[2]{}; Output outputs[2]{};
++
++const char *profile_name(){
++#ifdef DM_ETERNAL_STEREO_3DMAX
++    return "3D MAX";
++#elif defined(DM_ETERNAL_STEREO_3D)
++    return "3D";
++#else
++    return "SBS";
++#endif
++}
++bool enabled(){
++    if(on<0){const char *e=getenv("DM_ETERNAL_STEREO_SBS");on=!(e&&*e&&atoi(e)==0);
++        const char *b=getenv("DM_ETERNAL_STEREO_BASELINE_PX");if(b&&*b)baseline_px=strtof(b,nullptr);
++        const char *f=getenv("DM_ETERNAL_STEREO_FOCUS");if(f&&*f)focus_units=strtof(f,nullptr);
++        const char *m=getenv("DM_ETERNAL_STEREO_MAX_PX");if(m&&*m)max_px=strtof(m,nullptr);
++        const char *z=getenv("DM_ETERNAL_STEREO_REVERSE_Z");reverse_z=z&&*z&&atoi(z)!=0;
++        const char *s=getenv("DM_ETERNAL_STEREO_SWAP");eye_swap=s&&*s&&atoi(s)!=0;
++        baseline_px=std::clamp(baseline_px,0.0f,max_disparity_px);focus_units=std::clamp(focus_units,0.25f,10000.0f);max_px=std::clamp(max_px,0.0f,max_disparity_px);
++        __android_log_print(ANDROID_LOG_INFO,"dm-vulkan","Eternal %s %s: depth reprojection baseline=%.1fpx focus=%.1f max=%.1f reverseZ=%d eyeSwap=%d; full-half optical lens centers 29/71, edge-preserving remap",profile_name(),on?"enabled":"disabled",baseline_px,focus_units,max_px,reverse_z,eye_swap);
++    }
++    return on>0;
++}
++bool setup(){
++    if(pipeline)return true;
++    VkDescriptorSetLayoutBinding b[3]{};
++    b[0]={0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
++    b[1]={1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
++    b[2]={2,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
++    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=3;dl.pBindings=b;if(vkCreateDescriptorSetLayout(device,&dl,nullptr,&set_layout))return false;
++    VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Push)};VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pl.setLayoutCount=1;pl.pSetLayouts=&set_layout;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&pc;
++    if(vkCreatePipelineLayout(device,&pl,nullptr,&layout))return false;
++    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};mi.codeSize=sizeof code;mi.pCode=code;VkShaderModule module{};if(vkCreateShaderModule(device,&mi,nullptr,&module))return false;
++    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";ci.layout=layout;
++    VkResult r=vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&ci,nullptr,&pipeline);vkDestroyShaderModule(device,module,nullptr);if(r)return false;
++    VkDescriptorPoolSize ps[2]{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,4},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,2}};VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};dp.maxSets=2;dp.poolSizeCount=2;dp.pPoolSizes=ps;
++    if(vkCreateDescriptorPool(device,&dp,nullptr,&pool))return false;
++    VkDescriptorSetLayout ls[2]={set_layout,set_layout};VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};ai.descriptorPool=pool;ai.descriptorSetCount=2;ai.pSetLayouts=ls;if(vkAllocateDescriptorSets(device,&ai,sets))return false;
++    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};si.magFilter=si.minFilter=VK_FILTER_NEAREST;si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;
++    si.addressModeU=si.addressModeV=si.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;si.maxLod=0.0f;if(vkCreateSampler(device,&si,nullptr,&sampler))return false;
++    return true;
++}
++bool target(unsigned f,uint32_t w,uint32_t h){
++    Output &o=outputs[f];if(o.image&&o.w==w&&o.h==h)return true;
++    if(o.view)vkDestroyImageView(device,o.view,nullptr);if(o.image)vkDestroyImage(device,o.image,nullptr);if(o.memory)vkFreeMemory(device,o.memory,nullptr);o={};
++    VkFormatProperties fp{};vkGetPhysicalDeviceFormatProperties(physical,VK_FORMAT_R8G8B8A8_UNORM,&fp);if(!(fp.optimalTilingFeatures&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))return false;
++    VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};ic.imageType=VK_IMAGE_TYPE_2D;ic.format=VK_FORMAT_R8G8B8A8_UNORM;ic.extent={w,h,1};ic.mipLevels=ic.arrayLayers=1;ic.samples=VK_SAMPLE_COUNT_1_BIT;
++    ic.tiling=VK_IMAGE_TILING_OPTIMAL;ic.usage=VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;if(vkCreateImage(device,&ic,nullptr,&o.image))return false;
++    VkMemoryRequirements mr{};vkGetImageMemoryRequirements(device,o.image,&mr);VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ma.allocationSize=mr.size;ma.memoryTypeIndex=rcas::memory_type(mr.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
++    if(vkAllocateMemory(device,&ma,nullptr,&o.memory)||vkBindImageMemory(device,o.image,o.memory,0))return false;
++    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};vi.image=o.image;vi.viewType=VK_IMAGE_VIEW_TYPE_2D;vi.format=ic.format;vi.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};if(vkCreateImageView(device,&vi,nullptr,&o.view))return false;
++    o.w=w;o.h=h;return true;
++}
++bool record(VkCommandBuffer cmd,unsigned f,VkImage source,VkFormat source_format,uint32_t w,uint32_t h,const vkn_mtf_stereo_depth *depth){
++    if(!enabled()||!depth||!depth->image||w<2||!h||(source_format!=VK_FORMAT_R8G8B8A8_UNORM&&source_format!=VK_FORMAT_B8G8R8A8_UNORM)||
++       depth->width<320||depth->height<180||depth->rest==VK_IMAGE_LAYOUT_UNDEFINED)return false;
++    VkFormatProperties sf{},df{};vkGetPhysicalDeviceFormatProperties(physical,source_format,&sf);vkGetPhysicalDeviceFormatProperties(physical,depth->format,&df);
++    if(!(sf.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)||!(df.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))return false;
++    const VkImageAspectFlags da=VK_IMAGE_ASPECT_DEPTH_BIT;
++    if(!setup()||!target(f,w,h))return false;
++    if(color_views[f])vkDestroyImageView(device,color_views[f],nullptr);if(depth_views[f])vkDestroyImageView(device,depth_views[f],nullptr);color_views[f]=depth_views[f]={};
++    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};vi.image=source;vi.viewType=VK_IMAGE_VIEW_TYPE_2D;vi.format=source_format;vi.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
++    if(vkCreateImageView(device,&vi,nullptr,&color_views[f])){color_views[f]={};return false;}
++    vi.image=depth->image;vi.format=depth->format;vi.subresourceRange={da,depth->level,1,depth->layer,1};
++    if(vkCreateImageView(device,&vi,nullptr,&depth_views[f])){depth_views[f]={};return false;}
++    VkDescriptorImageInfo ci{sampler,color_views[f],VK_IMAGE_LAYOUT_GENERAL},di{sampler,depth_views[f],VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
++    VkDescriptorImageInfo oi{VK_NULL_HANDLE,outputs[f].view,VK_IMAGE_LAYOUT_GENERAL};VkWriteDescriptorSet wr[3]{};
++    for(auto &x:wr){x.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;x.dstSet=sets[f];x.descriptorCount=1;}
++    wr[0].dstBinding=0;wr[0].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;wr[0].pImageInfo=&ci;
++    wr[1].dstBinding=1;wr[1].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;wr[1].pImageInfo=&di;
++    wr[2].dstBinding=2;wr[2].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;wr[2].pImageInfo=&oi;vkUpdateDescriptorSets(device,3,wr,0,nullptr);
++    VkImageMemoryBarrier b[3]{};for(auto &x:b){x.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;x.srcQueueFamilyIndex=x.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;}
++    b[0].image=source;b[0].subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};b[0].oldLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;b[0].newLayout=VK_IMAGE_LAYOUT_GENERAL;
++    b[0].srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;b[0].dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
++    b[1].image=depth->image;b[1].subresourceRange={da,depth->level,1,depth->layer,1};b[1].oldLayout=depth->rest;b[1].newLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
++    b[1].srcAccessMask=VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_MEMORY_WRITE_BIT;b[1].dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
++    b[2].image=outputs[f].image;b[2].subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};b[2].oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;b[2].newLayout=VK_IMAGE_LAYOUT_GENERAL;b[2].dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
++    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,0,nullptr,3,b);
++    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&sets[f],0,nullptr);
++    const Push push{w,h,depth->width,depth->height,baseline_px,focus_units,max_px,uint32_t((reverse_z?1:0)|(eye_swap?2:0))};
++    vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof push,&push);vkCmdDispatch(cmd,(w+7)/8,(h+7)/8,1);
++    b[0].oldLayout=VK_IMAGE_LAYOUT_GENERAL;b[0].newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;b[0].srcAccessMask=VK_ACCESS_SHADER_READ_BIT;b[0].dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
++    b[1].oldLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;b[1].newLayout=depth->rest;b[1].srcAccessMask=VK_ACCESS_SHADER_READ_BIT;b[1].dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
++    b[2].oldLayout=VK_IMAGE_LAYOUT_GENERAL;b[2].newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;b[2].srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;b[2].dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
++    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,0,nullptr,3,b);
++    return true;
++}
++VkImage output(unsigned f){return outputs[f].image;}
++#else
++const char *profile_name(){return "SBS";}
++bool enabled(){return false;}
++bool record(VkCommandBuffer,unsigned,VkImage,VkFormat,uint32_t,uint32_t,const vkn_mtf_stereo_depth*){return false;}
++VkImage output(unsigned){return VK_NULL_HANDLE;}
++#endif
++}
+ // [ETERNAL route B 2.13] the layout the source rests in when it is not TRANSFER_SRC_OPTIMAL (dm_vk_present_image_rest, this thread only): the
+ // command buffer below moves it to TRANSFER_SRC and back, so the caller needs no submit of its own for the present (С4/1: 3 submits a frame)
+ static thread_local VkImageLayout present_src_rest=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++static thread_local const vkn_mtf_stereo_depth *present_stereo_input=nullptr;
+ // [ETERNAL route B apres 3.12] DM_VK_NATIVE_APRESENT (dm/gfx/vkn/vkn_mtf.c owns the switch and the present thread; =0 / the translator: present()
+ // in one call, as before). A present in two phases. Phase A (dm_vk_present_submit_rest, the game thread) = present() up to and including the
+ // present's vkQueueSubmit (window checks, the flight's fence, acquire, RCAS + copy / blit): the present's GPU work is on the queue before the call
+@@ -713,6 +833,7 @@ int present_finish_locked(){
+     return 0;
+ }
+ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uint32_t height,const int32_t crop[4],int32_t){
++    const vkn_mtf_stereo_depth *stereo_input=present_stereo_input;
+     // [gpu-floor] PNH-C01: the floor while frames run late (DM_GPU_FLOOR=auto|1|0), once a present, both paths (DM_VK_NATIVE=0: the translator's
+     // present; =1: route B's dm_vk_present_image). [ETERNAL] before render_mutex, not at vkQueuePresentKHR as in the other ports: the queue hint
+     // (Qualcomm's driver) takes the queue lock itself through dm_present_queue_lock = render_mutex, which this function holds from here on
+@@ -784,8 +905,10 @@ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uin
+         sb.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};sb.oldLayout=src_rest;sb.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;sb.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;sb.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
+         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,0,nullptr,1,&sb);}
+     // [1.5] the plan: the content rectangle (as before), clear or not, copy or blit, the old layout (UNDEFINED, or PRESENT_SRC_KHR to keep the bars)
+-    const bool direct=pp_direct && pp_on();   // (a copy only without the RCAS stage: its output is what would be copied)
+-    vkn_pp_out pl;{const vkn_pp_in pin{w,h,extent.width,extent.height,uint32_t(direct && !rcas::enabled()?source_format:VK_FORMAT_UNDEFINED),uint32_t(swap_format),direct?1:0};vkn_pp_plan(&pin,&pp,index,&pl);}
++    const bool direct=pp_direct && pp_on();
++    const bool stereo_wanted=direct && stereo_input && stereo_input->image && eternal_stereo::enabled();
++    const bool needs_shader=stereo_wanted || (direct && !stereo_wanted && rcas::enabled());
++    vkn_pp_out pl;{const vkn_pp_in pin{w,h,extent.width,extent.height,uint32_t(direct && !needs_shader?source_format:VK_FORMAT_UNDEFINED),uint32_t(swap_format),direct?1:0};vkn_pp_plan(&pin,&pp,index,&pl);}
+     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.image=images[index];barrier.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};barrier.oldLayout=pl.from==VKN_PP_FROM_PRESENT?VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:VK_IMAGE_LAYOUT_UNDEFINED;barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+     // 换布局须在获取信号量的等待阶段（下面提交的 TRANSFER）之后：源阶段写 TOP_OF_PIPE 时，换布局不等信号量，可能在呈现引擎
+     // 读完这张图之前就发生（验证层同步检查：SYNC-HAZARD-WRITE-AFTER-READ）。
+@@ -798,16 +921,20 @@ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uin
+         VkClearColorValue black{};vkCmdClearColorImage(cmd,images[index],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,&black,1,&barrier.subresourceRange);
+         barrier.oldLayout=barrier.newLayout;barrier.srcAccessMask=barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&barrier);}
+     VkImageBlit blit{};blit.srcSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};blit.dstSubresource=blit.srcSubresource;blit.srcOffsets[0]={x,y,0};blit.srcOffsets[1]={x+w,y+h,1};blit.dstOffsets[0]={dx,dy,0};blit.dstOffsets[1]={dx+dw,dy+dh,1};
+-    // 最近邻不要求额外线性过滤能力。鸿蒙：游戏出图比屏幕小、要放大，格式支持时用线性，不然像素发硬、斜边锯齿。
+-    // Nearest needs no extra linear-filter support. HarmonyOS: the game image is smaller than the screen and gets upscaled; use linear when the format supports it, otherwise pixels look blocky and diagonals jagged.
++    // Keep exact copies exact, but use linear filtering when enlarging the game frame to the device viewport.
+     VkFilter filter=VK_FILTER_NEAREST;
+-#ifdef __OHOS__
+-    if(sp.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)filter=VK_FILTER_LINEAR;
+-#endif
+-    const bool sharpened=rcas::record(cmd,f,source,source_format,width,height);
+-    if(pl.copy && !sharpened){VkImageCopy cp{};cp.srcSubresource=blit.srcSubresource;cp.dstSubresource=blit.dstSubresource;cp.srcOffset={x,y,0};cp.dstOffset={dx,dy,0};cp.extent={uint32_t(w),uint32_t(h),1};   // [1.5] 1:1, same format: the same texels
+-        vkCmdCopyImage(cmd,sharpened?rcas::image:source,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,images[index],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&cp);}
+-    else vkCmdBlitImage(cmd,sharpened?rcas::image:source,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,images[index],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,filter);
++    const bool stereo_done=stereo_wanted && eternal_stereo::record(cmd,f,source,source_format,width,height,stereo_input);
++    const VkImage stereo_image=stereo_done?eternal_stereo::output(f):source;
++    const VkFormat stereo_format=stereo_done?VK_FORMAT_R8G8B8A8_UNORM:source_format;
++    const bool sharpened=rcas::record(cmd,f,stereo_image,stereo_format,width,height);
++    const VkImage presented_image=sharpened?rcas::image:stereo_image;
++    VkFormatProperties source_properties{};
++    vkGetPhysicalDeviceFormatProperties(physical,stereo_format,&source_properties);
++    if((dw>w || dh>h) && (source_properties.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))filter=VK_FILTER_LINEAR;
++    if(pl.copy && !stereo_done && !sharpened){VkImageCopy cp{};cp.srcSubresource=blit.srcSubresource;cp.dstSubresource=blit.dstSubresource;cp.srcOffset={x,y,0};cp.dstOffset={dx,dy,0};cp.extent={uint32_t(w),uint32_t(h),1};   // [1.5] 1:1, same format: the same texels
++        vkCmdCopyImage(cmd,presented_image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,images[index],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&cp);}
++    else vkCmdBlitImage(cmd,presented_image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,images[index],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,filter);
++    if(stereo_done){static std::atomic<int> logged{0};if(!logged.exchange(1))__android_log_print(ANDROID_LOG_INFO,"dm-vulkan","Eternal %s active in native Vulkan presenter: %ux%u color + %ux%u sampled depth -> packed SBS",eternal_stereo::profile_name(),width,height,stereo_input->width,stereo_input->height);}
+     // 同队列后续写入必须等源图读取完成；即使下一次图像布局未改变也建立 WAR 执行依赖。
+     // Order subsequent same-queue writes after the source read, including reuse without a layout change.
+     VkMemoryBarrier source_read{VK_STRUCTURE_TYPE_MEMORY_BARRIER};source_read.srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT;source_read.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
+@@ -855,17 +982,22 @@ extern "C" PFN_vkVoidFunction dm_vk_instance_proc(const char *name){return insta
+ extern "C" const char *dm_vk_shader_directory(void){return shader_path.empty()?nullptr:shader_path.c_str();}   // [ETERNAL route B 1.5] the packs' directory (host/hle_etr_vkn_create.c)
+ // [ETERNAL route B 2.1] the presenter for DM_VK_NATIVE=1 (dm/gfx/vkn/vkn_mtf.c): the translator's callback, same contract (source in TRANSFER_SRC_OPTIMAL,
+ // its work on the queue; synchronous; takes the queue lock itself)
+-extern "C" int dm_vk_present_image(VkImage image,VkFormat format,uint32_t width,uint32_t height,const int32_t crop[4],int32_t interval){rbp::on=true;pp_direct=true;const int r=present(nullptr,nullptr,image,format,width,height,crop,interval);pp_direct=false;return r;}
++extern "C" int dm_vk_present_image(VkImage image,VkFormat format,uint32_t width,uint32_t height,const int32_t crop[4],int32_t interval){rbp::on=true;present_stereo_input=nullptr;pp_direct=true;const int r=present(nullptr,nullptr,image,format,width,height,crop,interval);pp_direct=false;return r;}
+ // [ETERNAL route B 2.13] the same with the source resting in `rest` (DM_VK_NATIVE_PRESENT_REST, dm/gfx/vkn/vkn_mtf.c): the present's command buffer moves it
+ // to TRANSFER_SRC and back, its first barrier waits for everything submitted before (ALL_COMMANDS)
+ extern "C" int dm_vk_present_image_rest(VkImage image,VkFormat format,uint32_t width,uint32_t height,VkImageLayout rest,const int32_t crop[4],int32_t interval){
+-    rbp::on=true;present_src_rest=rest;pp_direct=true;const int r=present(nullptr,nullptr,image,format,width,height,crop,interval);pp_direct=false;present_src_rest=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;return r;}
++    rbp::on=true;present_src_rest=rest;present_stereo_input=nullptr;pp_direct=true;const int r=present(nullptr,nullptr,image,format,width,height,crop,interval);pp_direct=false;present_src_rest=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;return r;}
++extern "C" int dm_vk_present_image_rest_stereo(VkImage image,VkFormat format,uint32_t width,uint32_t height,VkImageLayout rest,const int32_t crop[4],int32_t interval,const vkn_mtf_stereo_depth *depth){
++    rbp::on=true;present_src_rest=rest;present_stereo_input=depth;pp_direct=true;const int r=present(nullptr,nullptr,image,format,width,height,crop,interval);present_stereo_input=nullptr;pp_direct=false;present_src_rest=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;return r;}
+ // [ETERNAL route B apres 3.12] DM_VK_NATIVE_APRESENT (dm/gfx/vkn/vkn_mtf.c): phase A of the present above (see namespace apr): up to and including the
+ // present's vkQueueSubmit on this thread. *pending = 1: a present is left for dm_vk_present_finish (vkQueuePresentKHR ...); 0: nothing left (an error,
+ // a frame not shown). The result as dm_vk_present_image_rest's.
+ extern "C" int dm_vk_present_submit_rest(VkImage image,VkFormat format,uint32_t width,uint32_t height,VkImageLayout rest,const int32_t crop[4],int32_t interval,int *pending){
+-    rbp::on=true;present_src_rest=rest;pp_direct=true;apr::split=true;apr::left=false;const int r=present(nullptr,nullptr,image,format,width,height,crop,interval);
++    rbp::on=true;present_src_rest=rest;present_stereo_input=nullptr;pp_direct=true;apr::split=true;apr::left=false;const int r=present(nullptr,nullptr,image,format,width,height,crop,interval);
+     apr::split=false;pp_direct=false;present_src_rest=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;if(pending)*pending=apr::left?1:0;apr::left=false;return r;}
++extern "C" int dm_vk_present_submit_rest_stereo(VkImage image,VkFormat format,uint32_t width,uint32_t height,VkImageLayout rest,const int32_t crop[4],int32_t interval,const vkn_mtf_stereo_depth *depth,int *pending){
++    rbp::on=true;present_src_rest=rest;present_stereo_input=depth;pp_direct=true;apr::split=true;apr::left=false;const int r=present(nullptr,nullptr,image,format,width,height,crop,interval);
++    present_stereo_input=nullptr;apr::split=false;pp_direct=false;present_src_rest=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;if(pending)*pending=apr::left?1:0;apr::left=false;return r;}
+ // [apres 3.12] phase B of the present phase A left (any thread; vkn_mtf's present thread): 0 = done or nothing left, else the VkResult the one-call
+ // present would have returned (OUT_OF_DATE / SURFACE_LOST: handled at the next present's start, 0 here)
+ extern "C" int dm_vk_present_finish(void){
+diff --git a/dm/gfx/vkn/vkn_mtf.c b/dm/gfx/vkn/vkn_mtf.c
+index 16452b5..6cd28a4 100644
+--- a/dm/gfx/vkn/vkn_mtf.c
++++ b/dm/gfx/vkn/vkn_mtf.c
+@@ -19,10 +19,15 @@
+ extern int dm_vk_present_image(VkImage image, VkFormat format, uint32_t width, uint32_t height, const int32_t crop[4], int32_t interval) __attribute__((weak));
+ // [2.13] the same presenter taking the image in its resting layout (its command buffer moves it to TRANSFER_SRC and back): no submit of ours
+ extern int dm_vk_present_image_rest(VkImage image, VkFormat format, uint32_t width, uint32_t height, VkImageLayout rest, const int32_t crop[4], int32_t interval) __attribute__((weak));
++// Clone-only DOOM Eternal experimental path: the optional sampled depth target is consumed in the present command buffer.
++extern int dm_vk_present_image_rest_stereo(VkImage image, VkFormat format, uint32_t width, uint32_t height, VkImageLayout rest,
++                                            const int32_t crop[4], int32_t interval, const vkn_mtf_stereo_depth *depth) __attribute__((weak));
+ // [apres 3.12] the same presenter in two phases (cfg.apresent): phase A = dm_vk_present_image_rest up to and including the present's vkQueueSubmit on
+ // the calling thread (*pending = 1: phase B left), phase B = vkQueuePresentKHR and what follows it (0 = done / nothing left, else the VkResult the
+ // one-call present would have returned)
+ extern int dm_vk_present_submit_rest(VkImage image, VkFormat format, uint32_t width, uint32_t height, VkImageLayout rest, const int32_t crop[4], int32_t interval, int *pending) __attribute__((weak));
++extern int dm_vk_present_submit_rest_stereo(VkImage image, VkFormat format, uint32_t width, uint32_t height, VkImageLayout rest,
++                                             const int32_t crop[4], int32_t interval, const vkn_mtf_stereo_depth *depth, int *pending) __attribute__((weak));
+ extern int dm_vk_present_finish(void) __attribute__((weak));
+ // The safe-mode ladder (gfx/vulkan/engine/xbg_safe_mode.inc; weak): a lost device / a fence that never signals, once per process.
+ extern int xbg_safe_mode_record(const char *why) __attribute__((weak));
+@@ -938,10 +943,15 @@ static void pro_back(VkCommandBuffer cb, void *arg) {
+               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+ }
+-static uint64_t present_impl(VkImage img, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, VkImageLayout rest, const int32_t crop[4], int interval, int mode, int *posted);
++static uint64_t present_impl(VkImage img, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, VkImageLayout rest,
++                             const int32_t crop[4], int interval, int mode, int *posted, const vkn_mtf_stereo_depth *stereo);
+ // [Р27 3.12] the frame boundary of a suspend: a present waits here while suspended (the HLE's gfx_enter of nvnQueuePresentTexture); one past
+ // this point is counted until it returns (the suspend waits for it). [apres 3.12] an asynchronous one until its phase B ends on the present thread.
+ uint64_t vkn_mtf_present(VkImage img, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, VkImageLayout rest, const int32_t crop[4], int interval) {
++    return vkn_mtf_present_stereo(img, fmt, w, h, levels, layers, rest, crop, interval, NULL);
++}
++uint64_t vkn_mtf_present_stereo(VkImage img, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, VkImageLayout rest,
++                                const int32_t crop[4], int interval, const vkn_mtf_stereo_depth *stereo) {
+     if (!g.on || !img) return 0;
+     ap_room();   // [apres 3.12] the previous present's phase B first (depth 1: this present's acquire never overtakes it)
+     pthread_mutex_lock(&g.mu);
+@@ -951,13 +961,14 @@ uint64_t vkn_mtf_present(VkImage img, VkFormat fmt, uint32_t w, uint32_t h, uint
+     pthread_mutex_unlock(&g.mu);
+     int posted = 0;
+     const uint64_t t0 = vkn_now_ns();
+-    const uint64_t s = present_impl(img, fmt, w, h, levels, layers, rest, crop, interval, mode, &posted);
++    const uint64_t s = present_impl(img, fmt, w, h, levels, layers, rest, crop, interval, mode, &posted, stereo);
+     const uint64_t d = vkn_now_ns() - t0;
+     pthread_mutex_lock(&g.mu); if (!posted) g.pres_in--; g.st.apr_pres[mode]++; g.st.apr_call_ns[mode] += d; pthread_mutex_unlock(&g.mu);
+     atomic_store_explicit(&ap.mode, mode, memory_order_relaxed);
+     return s;
+ }
+-static uint64_t present_impl(VkImage img, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, VkImageLayout rest, const int32_t crop[4], int interval, int mode, int *posted) {
++static uint64_t present_impl(VkImage img, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, VkImageLayout rest,
++                             const int32_t crop[4], int interval, int mode, int *posted, const vkn_mtf_stereo_depth *stereo) {
+     const uint64_t t0 = vkn_now_ns();
+     pthread_mutex_lock(&g.mu);
+     if (vk_init_locked()) { pthread_mutex_unlock(&g.mu); ST(present_fail, 1); return 0; }
+@@ -987,7 +998,12 @@ static uint64_t present_impl(VkImage img, VkFormat fmt, uint32_t w, uint32_t h,
+         pthread_mutex_unlock(&g.mu);
+         const uint64_t tp = vkn_now_ns(); if (tl) tl(VKN_MTF_TL_PRESENT_CALL, s, 0, tp);
+         int r, pend = 0;
+-        if (mode) {   // [apres 3.12] phase A here; phase B (vkQueuePresentKHR ...) on the present thread, or here when there is no thread
++        if (stereo && stereo->image && dm_vk_present_image_rest_stereo) {
++            if (mode && dm_vk_present_submit_rest_stereo) {
++                r = dm_vk_present_submit_rest_stereo(img, fmt, w, h, rest, crop, interval, stereo, &pend);
++                if (!r && pend) { if (ap_post()) *posted = 1; else r = dm_vk_present_finish(); }
++            } else r = dm_vk_present_image_rest_stereo(img, fmt, w, h, rest, crop, interval, stereo);
++        } else if (mode) {   // [apres 3.12] phase A here; phase B (vkQueuePresentKHR ...) on the present thread, or here when there is no thread
+             r = dm_vk_present_submit_rest(img, fmt, w, h, rest, crop, interval, &pend);
+             if (!r && pend) { if (ap_post()) *posted = 1; else r = dm_vk_present_finish(); }
+         } else r = dm_vk_present_image_rest(img, fmt, w, h, rest, crop, interval);
+diff --git a/dm/gfx/vkn/vkn_mtf.h b/dm/gfx/vkn/vkn_mtf.h
+index 7f40707..7de9adc 100644
+--- a/dm/gfx/vkn/vkn_mtf.h
++++ b/dm/gfx/vkn/vkn_mtf.h
+@@ -116,6 +116,12 @@ int vkn_mtf_prologue(vkn_mtf_pro_fn fn, void *arg);
+ // goes to TRANSFER_SRC, the presenter shows it, the prologue takes it back to `rest`. crop {x, y, w, h} (NULL / zero size = all).
+ // Returns the item serial covering the present's own submission (the acquire sync of this image; 0 = failed / no presenter).
+ uint64_t vkn_mtf_present(VkImage img, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, VkImageLayout rest, const int32_t crop[4], int interval);
++// Optional experimental DOOM Eternal SBS input. A NULL/invalid depth keeps the regular 2D presenter.
++typedef struct vkn_mtf_stereo_depth {
++    VkImage image; VkFormat format; uint32_t width, height, level, layer, levels, layers; VkImageLayout rest;
++} vkn_mtf_stereo_depth;
++uint64_t vkn_mtf_present_stereo(VkImage img, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, VkImageLayout rest,
++                                const int32_t crop[4], int interval, const vkn_mtf_stereo_depth *depth);
+ // [apres 3.12] the mode of the last vkn_mtf_present: 1 = asynchronous (phase B left to the present thread), 0 = one presenter call; and whether
+ // cfg.apresent can work at all (the presenter has both phases and present_rest is on)
+ int vkn_mtf_apresent_mode(void);
+diff --git a/dm/host/hle_etr_vkn_frame.c b/dm/host/hle_etr_vkn_frame.c
+index 32f6d65..1816f42 100644
+--- a/dm/host/hle_etr_vkn_frame.c
++++ b/dm/host/hle_etr_vkn_frame.c
+@@ -528,7 +528,18 @@ static void n_present(NVNqueue *q, NVNwindow *w, int idx) {
+     uint64_t s = 0;
+     if (im && !vkn_rp_use(im)) {
+         const int32_t *crop = o->crop[2] > 0 && o->crop[3] > 0 ? o->crop : NULL;
++#if defined(DM_ETERNAL_STEREO)
++        extern int etr_vkn_stereo_take(VkImage, uint32_t, uint32_t, vkn_mtf_stereo_depth *);
++        vkn_mtf_stereo_depth stereo_depth = {0};
++        const int have_stereo_depth = etr_vkn_stereo_take(im->img, im->d.w, im->d.h, &stereo_depth);
++        s = have_stereo_depth
++            ? vkn_mtf_present_stereo(im->img, im->d.format, im->d.w, im->d.h, im->d.levels, im->d.layers, vkn_rp_rest(im), crop,
++                                     o->interval > 0 ? o->interval : 1, &stereo_depth)
++            : vkn_mtf_present(im->img, im->d.format, im->d.w, im->d.h, im->d.levels, im->d.layers, vkn_rp_rest(im), crop,
++                              o->interval > 0 ? o->interval : 1);
++#else
+         s = vkn_mtf_present(im->img, im->d.format, im->d.w, im->d.h, im->d.levels, im->d.layers, vkn_rp_rest(im), crop, o->interval > 0 ? o->interval : 1);
++#endif
+         apr_note_ret();   // [apres 3.12]
+     } else {
+         const uint64_t n = atomic_fetch_add_explicit(&c_present_noimg, 1, RLX);
+diff --git a/dm/host/hle_etr_vkn_pass.c b/dm/host/hle_etr_vkn_pass.c
+index a3720cb..358f454 100644
+--- a/dm/host/hle_etr_vkn_pass.c
++++ b/dm/host/hle_etr_vkn_pass.c
+@@ -16,10 +16,13 @@
+ #include "hle.h"
+ #include "hle_etr_vkn_policy.h"   // [4.1 27.11] the family policy table (defaults of the route B switches)
+ #include <stdatomic.h>
++#include <math.h>
++#include <pthread.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include "../gfx/nvn/nvn_obj.h"
+ #include "../gfx/vkn/vkn.h"
++#include "../gfx/vkn/vkn_mtf.h"
+ #include "../gfx/vkn/vkn_rpass.h"
+ #include "hle_etr_vkn.h"
+ #include "hle_etr_vkn_rec.h"
+@@ -59,6 +62,76 @@ int etr_vkn_pass_plan_vp(void) { return g_plan_vp; }   // [4.2] DM_VK_NATIVE_PLA
+ static _Atomic uint64_t c_rt_other, c_rt_noimg, c_clear_other, c_cross_same, c_frames;
+ int etr_vkn_pass_log_level(void) { return g_log; }
+ 
++#if defined(DM_ETERNAL_STEREO)
++// Keep a bounded, per-process snapshot of color/depth pairs seen at SetRenderTargets. The present path first
++// asks for the exact window color image, then falls back to the best matching wide scene target. It never owns
++// the textures; vkn_mtf consumes the snapshot synchronously while the frame's image references are still live.
++typedef struct stereo_target { VkImage color, depth; VkFormat format; uint32_t w, h, level, layer, levels, layers; VkImageLayout rest; uint64_t seq; } stereo_target;
++enum { STEREO_TARGETS = 96 };
++static pthread_mutex_t g_stereo_mu = PTHREAD_MUTEX_INITIALIZER;
++static stereo_target g_stereo_targets[STEREO_TARGETS];
++static uint64_t g_stereo_seq;
++static _Atomic uint64_t g_stereo_no_depth, g_stereo_selected;
++
++static float stereo_aspect_error(uint32_t aw, uint32_t ah, uint32_t bw, uint32_t bh) {
++    if (!aw || !ah || !bw || !bh) return 1000.0f;
++    return fabsf(logf(((float)aw / (float)ah) / ((float)bw / (float)bh)));
++}
++static void stereo_note_targets(uint32_t n, const vkn_rp_att *color, const vkn_rp_att *depth) {
++    if (!depth || !depth->img) return;
++    vkn_img *di = depth->img;
++    const VkFormat df = depth->fmt ? depth->fmt : di->d.format;
++    const int depth_aspects = vkn_fmt_is_depth(df);
++    if (di->d.samples != VK_SAMPLE_COUNT_1_BIT || !(di->d.usage & VK_IMAGE_USAGE_SAMPLED_BIT) || (depth_aspects != 1 && depth_aspects != 3) ||
++        !(vkn_fmt_features(df) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return;
++    const uint32_t dw = di->d.w >> depth->level, dh = di->d.h >> depth->level;
++    if (dw < 320 || dh < 180) return;
++    pthread_mutex_lock(&g_stereo_mu);
++    for (uint32_t i = 0; color && i < n; i++) {
++        vkn_img *ci = color[i].img;
++        if (!ci) continue;
++        const uint32_t cw = ci->d.w >> color[i].level, ch = ci->d.h >> color[i].level;
++        if (cw < 320 || ch < 180 || stereo_aspect_error(dw, dh, cw, ch) > 0.08f) continue;
++        stereo_target *slot = NULL;
++        for (unsigned j = 0; j < STEREO_TARGETS; j++) if (g_stereo_targets[j].color == ci->img) { slot = &g_stereo_targets[j]; break; }
++        if (!slot) for (unsigned j = 0; j < STEREO_TARGETS; j++) if (!g_stereo_targets[j].color) { slot = &g_stereo_targets[j]; break; }
++        if (!slot) { slot = &g_stereo_targets[0]; for (unsigned j = 1; j < STEREO_TARGETS; j++) if (g_stereo_targets[j].seq < slot->seq) slot = &g_stereo_targets[j]; }
++        *slot = (stereo_target){ci->img, di->img, df, dw, dh, depth->level, depth->layer, di->d.levels, di->d.layers, vkn_rp_rest(di), ++g_stereo_seq};
++    }
++    pthread_mutex_unlock(&g_stereo_mu);
++}
++
++int etr_vkn_stereo_take(VkImage source, uint32_t out_w, uint32_t out_h, vkn_mtf_stereo_depth *out) {
++    if (!out || !source) return 0;
++    stereo_target best = {0}; float best_error = 1000.0f; int exact = 0;
++    pthread_mutex_lock(&g_stereo_mu);
++    const uint64_t cutoff = g_stereo_seq;
++    for (unsigned i = 0; i < STEREO_TARGETS; i++) {
++        const stereo_target *c = &g_stereo_targets[i];
++        if (!c->color || !c->depth || c->seq > cutoff) continue;
++        const float ae = stereo_aspect_error(c->w, c->h, out_w, out_h);
++        if (ae > 0.10f) continue;
++        const int is_exact = c->color == source;
++        if ((is_exact && !exact) || (is_exact == exact && (ae < best_error || (ae == best_error && (uint64_t)c->w * c->h > (uint64_t)best.w * best.h)))) {
++            best = *c; best_error = ae; exact = is_exact;
++        }
++    }
++    // Consume the current snapshot as a group. Writes from a later frame arriving after unlock remain available.
++    for (unsigned i = 0; i < STEREO_TARGETS; i++) if (g_stereo_targets[i].seq <= cutoff) g_stereo_targets[i] = (stereo_target){0};
++    pthread_mutex_unlock(&g_stereo_mu);
++    if (!best.depth) {
++        const uint64_t n = atomic_fetch_add_explicit(&g_stereo_no_depth, 1, memory_order_relaxed);
++        if (n < 8) LOG("[vkn][stereo] no usable sampled depth target for present %ux%u; keep 2D", out_w, out_h);
++        return 0;
++    }
++    *out = (vkn_mtf_stereo_depth){best.depth, best.format, best.w, best.h, best.level, best.layer, best.levels, best.layers, best.rest};
++    const uint64_t n = atomic_fetch_add_explicit(&g_stereo_selected, 1, memory_order_relaxed);
++    if (n < 8) LOG("[vkn][stereo] depth pair selected: %s color=%ux%u depth=%ux%u format=%d layout=%d; 2.5D SBS", exact ? "exact" : "nearest-aspect",
++                   out_w, out_h, best.w, best.h, best.format, best.rest);
++    return 1;
++}
++#endif
++
+ // the guest's 16-byte NVNtextureView (hle_nvn.c view16_t, DM_GAME_ETERNAL; the same as hle_etr_vkn_tex.c etr_view16)
+ typedef struct { uint8_t flags, base_level, nlevels, target; uint16_t min_layer, nlayers, format; uint8_t swz[4], pad[2]; } etr_view16;
+ _Static_assert(sizeof(etr_view16) == 16, "packed NVNtextureView");
+@@ -88,7 +161,13 @@ static void shc_targets(etr_vkn_rec *r, uint32_t n, const vkn_rp_att *color, con
+     uint32_t nc = 0; for (uint32_t i = 0; color && i < n; i++) nc += color[i].img != NULL;
+     etr_vkn_shc_targets(etr_vkn_rec_ctx_index(r), nc, depth ? depth->img : NULL);
+ }
+-void etr_vkn_rec_targets(etr_vkn_rec *r, uint32_t n, const vkn_rp_att *color, const vkn_rp_att *depth) { shc_targets(r, n, color, depth); vkn_rp_targets(etr_vkn_rec_rp(r), n, color, depth); }
++void etr_vkn_rec_targets(etr_vkn_rec *r, uint32_t n, const vkn_rp_att *color, const vkn_rp_att *depth) {
++    shc_targets(r, n, color, depth);
++    vkn_rp_targets(etr_vkn_rec_rp(r), n, color, depth);
++#if defined(DM_ETERNAL_STEREO)
++    stereo_note_targets(n, color, depth);
++#endif
++}
+ 
+ int etr_vkn_visbuf_targets(int ctx, uint32_t *n, vkn_rp_att *color, const vkn_rp_att *depth) __attribute__((weak));   // [5.20 V0 1.12] hle_etr_vkn_visbuf.c
+ void etr_vkn_visbuf_depth_cleared(vkn_rp_rec *rp, int depth_on) __attribute__((weak));   // [5.20 V0b 2.12] (=4 / 5: the id slot cleared with the depth)
+@@ -108,6 +187,9 @@ static void n_setrt(NVNcommandBuffer *c, int n, const NVNtexture *const *ct, con
+     if (g_lclr) { const int cx = etr_vkn_rec_ctx_index(r); for (int i = 0; i < n; i++) if (col[i].img) etr_vkn_loadclr_target(col[i].img, cx, i); }   // [ghost6]
+     if (etr_vkn_visbuf_targets) { uint32_t nn = (uint32_t)n; if (etr_vkn_visbuf_targets(etr_vkn_rec_ctx_index(r), &nn, col, &dep)) n = (int)nn; }   // [5.20 V0 1.12] DM_VK_NATIVE_VISBUF=3: the id target
+     vkn_rp_targets(etr_vkn_rec_rp(r), (uint32_t)n, col, &dep);
++#if defined(DM_ETERNAL_STEREO)
++    stereo_note_targets((uint32_t)n, col, &dep);
++#endif
+ }
+ static void n_clearc(NVNcommandBuffer *c, int idx, const float *rgba, int mask) {
+     etr_vkn_rec *r = etr_vkn_rec_cur(c);
+diff --git a/dm/host/hle_etr_wide.c b/dm/host/hle_etr_wide.c
+index e55d524..78b178c 100644
+--- a/dm/host/hle_etr_wide.c
++++ b/dm/host/hle_etr_wide.c
+@@ -1,5 +1,6 @@
+ // [ETERNAL wide 3.12] Hor+ output: the game renders W x 720 at the screen's aspect (20:9 -> 1600 x 720) instead of 1280 x 720 with side bars,
+-// and 960 x 720 on a 4:3 screen; the vertical FOV stays the Switch's, a wider screen shows more on the sides (as DOOM 2016's DM_DOOM_ASPECT,
++// and matches near-square foldable viewports below 4:3 (Honor Magic V2 inner landscape -> 784 x 720); the vertical FOV stays the Switch's,
++// a wider screen shows more on the sides (as DOOM 2016's DM_DOOM_ASPECT,
+ // docs/port-kb/widescreen-ui.md WIDE-01 / WIDE-12).
+ //
+ // RE (update main v983040, own Ghidra copy work/ghidra-wide, notes work/wide-re):
+diff --git a/dm/host/hle_etr_wide.h b/dm/host/hle_etr_wide.h
+index fc0720b..45f08bd 100644
+--- a/dm/host/hle_etr_wide.h
++++ b/dm/host/hle_etr_wide.h
+@@ -5,11 +5,12 @@
+ #include <stdint.h>
+ 
+ enum { ETR_WIDE_169 = 0, ETR_WIDE_AUTO = 1, ETR_WIDE_FIXED = 2 };   // what the width was picked from
+-enum { ETR_WIDE_H = 720, ETR_WIDE_MIN = 720, ETR_WIDE_AUTO_MIN = 960, ETR_WIDE_MAX = 2160, ETR_WIDE_ALIGN = 8 };
++enum { ETR_WIDE_H = 720, ETR_WIDE_MIN = 720, ETR_WIDE_AUTO_MIN = 720, ETR_WIDE_MAX = 2160, ETR_WIDE_ALIGN = 8 };
+ 
+ // The output width at height 720 (pure). aspect = DM_ETERNAL_ASPECT (NULL / "" = auto, the default: the new behaviour is on):
+ //   auto            the screen's aspect (sw x sh, either orientation: the long side is the width); unknown screen -> 1280; within 5 % of
+-//                   16:9 -> 1280 (a 16:9 phone whose view lost a few pixels to a bar); clamped to [960 (4:3), 2160 (3:1)]
++//                   16:9 -> 1280 (a 16:9 phone whose view lost a few pixels to a bar); clamped to [720 (1:1), 2160 (3:1)].
++//                   Near-square foldable inner displays therefore keep their true viewport ratio instead of being forced to 4:3.
+ //   16:9 / 0        1280 (the Switch's output; "=0" = the old behaviour)
+ //   4:3             960
+ //   <a>:<b> / a/b   720 x a / b, clamped to [720, 2160]
+diff --git a/dm/android/shaders/stereo_sbs.comp b/dm/android/shaders/stereo_sbs.comp
+new file mode 100644
+index 0000000..56fc284
+--- /dev/null
++++ b/dm/android/shaders/stereo_sbs.comp
+@@ -0,0 +1,64 @@
++#version 450
++
++// Experimental 2.5D side-by-side synthesis for the isolated DOOM Eternal clone.
++// One game camera is reprojected using the sampled depth attachment. This is not native stereo rendering.
++layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
++layout(set = 0, binding = 0) uniform sampler2D colorTex;
++layout(set = 0, binding = 1) uniform sampler2D depthTex;
++layout(set = 0, binding = 2, rgba8) uniform writeonly image2D sbsImage;
++
++layout(push_constant) uniform Params {
++    uvec4 sizes;       // color width/height, depth width/height
++    vec4 stereo;       // baseline px, convergence units, disparity cap px, option flags
++} pc;
++
++float inverseLensCenterMap(float panelU, float amount) {
++    // Invert panelU = sourceU + amount*sourceU*(1-sourceU). The endpoints
++    // remain exactly 0/1 while the image centre moves toward the Shinecon lens
++    // centres. amount=+0.32/-0.32 maps source centre to panel x=29%/71%.
++    float discriminant = max((1.0 + amount) * (1.0 + amount) - 4.0 * amount * panelU, 1.0e-6);
++    return clamp(2.0 * panelU / max(1.0 + amount + sqrt(discriminant), 1.0e-6), 0.0, 1.0);
++}
++
++void main() {
++    const uvec2 p = gl_GlobalInvocationID.xy;
++    const uvec2 outSize = imageSize(sbsImage);
++    if (p.x >= outSize.x || p.y >= outSize.y || outSize.x < 2u || outSize.y == 0u) return;
++
++    const uint leftWidth = max(outSize.x / 2u, 1u);
++    const bool rightEye = p.x >= leftWidth;
++    const uint eyeWidth = rightEye ? max(outSize.x - leftWidth, 1u) : leftWidth;
++    const uint localX = rightEye ? p.x - leftWidth : p.x;
++    const vec2 panelUv = vec2((float(localX) + 0.5) / float(eyeWidth), (float(p.y) + 0.5) / float(outSize.y));
++    const float centerMapAmount = (rightEye ? -1.0 : 1.0) * 0.32;
++    const vec2 eyeUv = vec2(inverseLensCenterMap(panelUv.x, centerMapAmount), panelUv.y);
++
++    const float rawDepth = textureLod(depthTex, eyeUv, 0.0).r;
++    const bool reverseZ = (uint(pc.stereo.w + 0.5) & 1u) != 0u;
++    const bool swapEyes = (uint(pc.stereo.w + 0.5) & 2u) != 0u;
++    const float z01 = clamp(reverseZ ? 1.0 - rawDepth : rawDepth, 0.0, 1.0);
++    const float nearPlane = 0.05;
++    const float farPlane = 10000.0;
++    const float linearDepth = (nearPlane * farPlane) / max(farPlane - z01 * (farPlane - nearPlane), 1.0e-6);
++    const float inverseDepth = min(1.0 / max(linearDepth, 0.05), 20.0);
++    const float focus = max(pc.stereo.y, 0.25);
++    const float disparity = clamp((inverseDepth - 1.0 / focus) * pc.stereo.x, -pc.stereo.z, pc.stereo.z);
++
++    float eyeSign = rightEye ? 1.0 : -1.0;
++    if (swapEyes) eyeSign = -eyeSign;
++    // Fade parallax toward the eye's outside edge. A hard clamp here repeats edge texels over a wide strip,
++    // which looks like horizontal smearing/stretching in the viewer. The 2x transition keeps the warp monotonic.
++    const float signedShiftPx = eyeSign * disparity;
++    const float distanceToEdge = signedShiftPx >= 0.0
++        ? float(eyeWidth - 1u - localX)
++        : float(localX);
++    const float edgeSpan = max(abs(signedShiftPx) * 2.0, 1.0);
++    const float edgeT = clamp(distanceToEdge / edgeSpan, 0.0, 1.0);
++    const float edgeFade = edgeT * edgeT * (3.0 - 2.0 * edgeT);
++    const float halfTexel = 0.5 / float(eyeWidth);
++    const float localMapDerivative = max(0.36, 1.0 + centerMapAmount * (1.0 - 2.0 * eyeUv.x));
++    const float sampleU = clamp(eyeUv.x + (signedShiftPx * edgeFade) / (float(eyeWidth) * localMapDerivative),
++                                halfTexel, 1.0 - halfTexel);
++    const vec4 color = textureLod(colorTex, vec2(sampleU, eyeUv.y), 0.0);
++    imageStore(sbsImage, ivec2(p), vec4(color.rgb, 1.0));
++}
+diff --git a/dm/android/shaders/stereo_sbs.comp.spv.inc b/dm/android/shaders/stereo_sbs.comp.spv.inc
+new file mode 100644
+index 0000000..2b099ea
+--- /dev/null
++++ b/dm/android/shaders/stereo_sbs.comp.spv.inc
+@@ -0,0 +1,1983 @@
++0x07230203,
++0x00010300,
++0x0008000b,
++0x00000156,
++0x00000000,
++0x00020011,
++0x00000001,
++0x00020011,
++0x00000032,
++0x0006000b,
++0x00000001,
++0x4c534c47,
++0x6474732e,
++0x3035342e,
++0x00000000,
++0x0003000e,
++0x00000000,
++0x00000001,
++0x0006000f,
++0x00000005,
++0x00000004,
++0x6e69616d,
++0x00000000,
++0x00000030,
++0x00060010,
++0x00000004,
++0x00000011,
++0x00000008,
++0x00000008,
++0x00000001,
++0x00030003,
++0x00000002,
++0x000001c2,
++0x00040005,
++0x00000004,
++0x6e69616d,
++0x00000000,
++0x00090005,
++0x0000000b,
++0x65766e69,
++0x4c657372,
++0x43736e65,
++0x65746e65,
++0x70614d72,
++0x3b316628,
++0x003b3166,
++0x00040005,
++0x00000009,
++0x656e6170,
++0x0000556c,
++0x00040005,
++0x0000000a,
++0x756f6d61,
++0x0000746e,
++0x00060005,
++0x0000000d,
++0x63736964,
++0x696d6972,
++0x746e616e,
++0x00000000,
++0x00030005,
++0x0000002d,
++0x00000070,
++0x00080005,
++0x00000030,
++0x475f6c67,
++0x61626f6c,
++0x766e496c,
++0x7461636f,
++0x496e6f69,
++0x00000044,
++0x00040005,
++0x00000033,
++0x5374756f,
++0x00657a69,
++0x00050005,
++0x00000036,
++0x49736273,
++0x6567616d,
++0x00000000,
++0x00050005,
++0x00000060,
++0x7466656c,
++0x74646957,
++0x00000068,
++0x00050005,
++0x00000066,
++0x68676972,
++0x65794574,
++0x00000000,
++0x00050005,
++0x0000006b,
++0x57657965,
++0x68746469,
++0x00000000,
++0x00040005,
++0x00000078,
++0x61636f6c,
++0x0000586c,
++0x00040005,
++0x00000087,
++0x656e6170,
++0x0076556c,
++0x00060005,
++0x00000098,
++0x746e6563,
++0x614d7265,
++0x6f6d4170,
++0x00746e75,
++0x00040005,
++0x0000009e,
++0x55657965,
++0x00000076,
++0x00040005,
++0x0000009f,
++0x61726170,
++0x0000006d,
++0x00040005,
++0x000000a2,
++0x61726170,
++0x0000006d,
++0x00050005,
++0x000000a8,
++0x44776172,
++0x68747065,
++0x00000000,
++0x00050005,
++0x000000ac,
++0x74706564,
++0x78655468,
++0x00000000,
++0x00050005,
++0x000000b2,
++0x65766572,
++0x5a657372,
++0x00000000,
++0x00040005,
++0x000000b4,
++0x61726150,
++0x0000736d,
++0x00050006,
++0x000000b4,
++0x00000000,
++0x657a6973,
++0x00000073,
++0x00050006,
++0x000000b4,
++0x00000001,
++0x72657473,
++0x00006f65,
++0x00030005,
++0x000000b6,
++0x00006370,
++0x00050005,
++0x000000c0,
++0x70617773,
++0x73657945,
++0x00000000,
++0x00030005,
++0x000000c7,
++0x0031307a,
++0x00050005,
++0x000000d2,
++0x656e696c,
++0x65447261,
++0x00687470,
++0x00060005,
++0x000000db,
++0x65766e69,
++0x44657372,
++0x68747065,
++0x00000000,
++0x00040005,
++0x000000e2,
++0x75636f66,
++0x00000073,
++0x00050005,
++0x000000e7,
++0x70736964,
++0x74697261,
++0x00000079,
++0x00040005,
++0x000000f5,
++0x53657965,
++0x006e6769,
++0x00060005,
++0x000000fd,
++0x6e676973,
++0x68536465,
++0x50746669,
++0x00000078,
++0x00060005,
++0x00000101,
++0x74736964,
++0x65636e61,
++0x64456f54,
++0x00006567,
++0x00050005,
++0x00000110,
++0x65676465,
++0x6e617053,
++0x00000000,
++0x00040005,
++0x00000115,
++0x65676465,
++0x00000054,
++0x00050005,
++0x0000011a,
++0x65676465,
++0x65646146,
++0x00000000,
++0x00050005,
++0x00000123,
++0x666c6168,
++0x65786554,
++0x0000006c,
++0x00070005,
++0x00000127,
++0x61636f6c,
++0x70614d6c,
++0x69726544,
++0x69746176,
++0x00006576,
++0x00040005,
++0x00000131,
++0x706d6173,
++0x0055656c,
++0x00040005,
++0x00000142,
++0x6f6c6f63,
++0x00000072,
++0x00050005,
++0x00000143,
++0x6f6c6f63,
++0x78655472,
++0x00000000,
++0x00040047,
++0x00000030,
++0x0000000b,
++0x0000001c,
++0x00030047,
++0x00000036,
++0x00000019,
++0x00040047,
++0x00000036,
++0x00000021,
++0x00000002,
++0x00040047,
++0x00000036,
++0x00000022,
++0x00000000,
++0x00040047,
++0x000000ac,
++0x00000021,
++0x00000001,
++0x00040047,
++0x000000ac,
++0x00000022,
++0x00000000,
++0x00030047,
++0x000000b4,
++0x00000002,
++0x00050048,
++0x000000b4,
++0x00000000,
++0x00000023,
++0x00000000,
++0x00050048,
++0x000000b4,
++0x00000001,
++0x00000023,
++0x00000010,
++0x00040047,
++0x00000143,
++0x00000021,
++0x00000000,
++0x00040047,
++0x00000143,
++0x00000022,
++0x00000000,
++0x00040047,
++0x00000155,
++0x0000000b,
++0x00000019,
++0x00020013,
++0x00000002,
++0x00030021,
++0x00000003,
++0x00000002,
++0x00030016,
++0x00000006,
++0x00000020,
++0x00040020,
++0x00000007,
++0x00000007,
++0x00000006,
++0x00050021,
++0x00000008,
++0x00000006,
++0x00000007,
++0x00000007,
++0x0004002b,
++0x00000006,
++0x0000000e,
++0x3f800000,
++0x0004002b,
++0x00000006,
++0x00000014,
++0x40800000,
++0x0004002b,
++0x00000006,
++0x0000001a,
++0x358637bd,
++0x0004002b,
++0x00000006,
++0x0000001c,
++0x40000000,
++0x0004002b,
++0x00000006,
++0x00000026,
++0x00000000,
++0x00040015,
++0x0000002a,
++0x00000020,
++0x00000000,
++0x00040017,
++0x0000002b,
++0x0000002a,
++0x00000002,
++0x00040020,
++0x0000002c,
++0x00000007,
++0x0000002b,
++0x00040017,
++0x0000002e,
++0x0000002a,
++0x00000003,
++0x00040020,
++0x0000002f,
++0x00000001,
++0x0000002e,
++0x0004003b,
++0x0000002f,
++0x00000030,
++0x00000001,
++0x00090019,
++0x00000034,
++0x00000006,
++0x00000001,
++0x00000000,
++0x00000000,
++0x00000000,
++0x00000002,
++0x00000004,
++0x00040020,
++0x00000035,
++0x00000000,
++0x00000034,
++0x0004003b,
++0x00000035,
++0x00000036,
++0x00000000,
++0x00040015,
++0x00000038,
++0x00000020,
++0x00000001,
++0x00040017,
++0x00000039,
++0x00000038,
++0x00000002,
++0x00020014,
++0x0000003c,
++0x0004002b,
++0x0000002a,
++0x0000003d,
++0x00000000,
++0x00040020,
++0x0000003e,
++0x00000007,
++0x0000002a,
++0x0004002b,
++0x0000002a,
++0x00000047,
++0x00000001,
++0x0004002b,
++0x0000002a,
++0x00000053,
++0x00000002,
++0x00040020,
++0x00000065,
++0x00000007,
++0x0000003c,
++0x00040017,
++0x00000085,
++0x00000006,
++0x00000002,
++0x00040020,
++0x00000086,
++0x00000007,
++0x00000085,
++0x0004002b,
++0x00000006,
++0x0000008a,
++0x3f000000,
++0x0004002b,
++0x00000006,
++0x0000009a,
++0xbf800000,
++0x0004002b,
++0x00000006,
++0x0000009c,
++0x3ea3d70a,
++0x00090019,
++0x000000a9,
++0x00000006,
++0x00000001,
++0x00000000,
++0x00000000,
++0x00000000,
++0x00000001,
++0x00000000,
++0x0003001b,
++0x000000aa,
++0x000000a9,
++0x00040020,
++0x000000ab,
++0x00000000,
++0x000000aa,
++0x0004003b,
++0x000000ab,
++0x000000ac,
++0x00000000,
++0x00040017,
++0x000000af,
++0x00000006,
++0x00000004,
++0x00040017,
++0x000000b3,
++0x0000002a,
++0x00000004,
++0x0004001e,
++0x000000b4,
++0x000000b3,
++0x000000af,
++0x00040020,
++0x000000b5,
++0x00000009,
++0x000000b4,
++0x0004003b,
++0x000000b5,
++0x000000b6,
++0x00000009,
++0x0004002b,
++0x00000038,
++0x000000b7,
++0x00000001,
++0x0004002b,
++0x0000002a,
++0x000000b8,
++0x00000003,
++0x00040020,
++0x000000b9,
++0x00000009,
++0x00000006,
++0x0004002b,
++0x00000006,
++0x000000d3,
++0x43fa0000,
++0x0004002b,
++0x00000006,
++0x000000d4,
++0x461c4000,
++0x0004002b,
++0x00000006,
++0x000000d6,
++0x461c3fcd,
++0x0004002b,
++0x00000006,
++0x000000dd,
++0x3d4ccccd,
++0x0004002b,
++0x00000006,
++0x000000e0,
++0x41a00000,
++0x0004002b,
++0x00000006,
++0x000000e5,
++0x3e800000,
++0x0004002b,
++0x00000006,
++0x0000011e,
++0x40400000,
++0x0004002b,
++0x00000006,
++0x00000128,
++0x3eb851ec,
++0x00040020,
++0x00000141,
++0x00000007,
++0x000000af,
++0x0004003b,
++0x000000ab,
++0x00000143,
++0x00000000,
++0x00040017,
++0x0000014d,
++0x00000006,
++0x00000003,
++0x0004002b,
++0x0000002a,
++0x00000154,
++0x00000008,
++0x0006002c,
++0x0000002e,
++0x00000155,
++0x00000154,
++0x00000154,
++0x00000047,
++0x00050036,
++0x00000002,
++0x00000004,
++0x00000000,
++0x00000003,
++0x000200f8,
++0x00000005,
++0x0004003b,
++0x0000002c,
++0x0000002d,
++0x00000007,
++0x0004003b,
++0x0000002c,
++0x00000033,
++0x00000007,
++0x0004003b,
++0x0000003e,
++0x00000060,
++0x00000007,
++0x0004003b,
++0x00000065,
++0x00000066,
++0x00000007,
++0x0004003b,
++0x0000003e,
++0x0000006b,
++0x00000007,
++0x0004003b,
++0x0000003e,
++0x0000006d,
++0x00000007,
++0x0004003b,
++0x0000003e,
++0x00000078,
++0x00000007,
++0x0004003b,
++0x0000003e,
++0x0000007a,
++0x00000007,
++0x0004003b,
++0x00000086,
++0x00000087,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x00000098,
++0x00000007,
++0x0004003b,
++0x00000086,
++0x0000009e,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x0000009f,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x000000a2,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x000000a8,
++0x00000007,
++0x0004003b,
++0x00000065,
++0x000000b2,
++0x00000007,
++0x0004003b,
++0x00000065,
++0x000000c0,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x000000c7,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x000000c9,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x000000d2,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x000000db,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x000000e2,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x000000e7,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x000000f5,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x000000fd,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x00000101,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x00000104,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x00000110,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x00000115,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x0000011a,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x00000123,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x00000127,
++0x00000007,
++0x0004003b,
++0x00000007,
++0x00000131,
++0x00000007,
++0x0004003b,
++0x00000141,
++0x00000142,
++0x00000007,
++0x0004003d,
++0x0000002e,
++0x00000031,
++0x00000030,
++0x0007004f,
++0x0000002b,
++0x00000032,
++0x00000031,
++0x00000031,
++0x00000000,
++0x00000001,
++0x0003003e,
++0x0000002d,
++0x00000032,
++0x0004003d,
++0x00000034,
++0x00000037,
++0x00000036,
++0x00040068,
++0x00000039,
++0x0000003a,
++0x00000037,
++0x0004007c,
++0x0000002b,
++0x0000003b,
++0x0000003a,
++0x0003003e,
++0x00000033,
++0x0000003b,
++0x00050041,
++0x0000003e,
++0x0000003f,
++0x0000002d,
++0x0000003d,
++0x0004003d,
++0x0000002a,
++0x00000040,
++0x0000003f,
++0x00050041,
++0x0000003e,
++0x00000041,
++0x00000033,
++0x0000003d,
++0x0004003d,
++0x0000002a,
++0x00000042,
++0x00000041,
++0x000500ae,
++0x0000003c,
++0x00000043,
++0x00000040,
++0x00000042,
++0x000400a8,
++0x0000003c,
++0x00000044,
++0x00000043,
++0x000300f7,
++0x00000046,
++0x00000000,
++0x000400fa,
++0x00000044,
++0x00000045,
++0x00000046,
++0x000200f8,
++0x00000045,
++0x00050041,
++0x0000003e,
++0x00000048,
++0x0000002d,
++0x00000047,
++0x0004003d,
++0x0000002a,
++0x00000049,
++0x00000048,
++0x00050041,
++0x0000003e,
++0x0000004a,
++0x00000033,
++0x00000047,
++0x0004003d,
++0x0000002a,
++0x0000004b,
++0x0000004a,
++0x000500ae,
++0x0000003c,
++0x0000004c,
++0x00000049,
++0x0000004b,
++0x000200f9,
++0x00000046,
++0x000200f8,
++0x00000046,
++0x000700f5,
++0x0000003c,
++0x0000004d,
++0x00000043,
++0x00000005,
++0x0000004c,
++0x00000045,
++0x000400a8,
++0x0000003c,
++0x0000004e,
++0x0000004d,
++0x000300f7,
++0x00000050,
++0x00000000,
++0x000400fa,
++0x0000004e,
++0x0000004f,
++0x00000050,
++0x000200f8,
++0x0000004f,
++0x00050041,
++0x0000003e,
++0x00000051,
++0x00000033,
++0x0000003d,
++0x0004003d,
++0x0000002a,
++0x00000052,
++0x00000051,
++0x000500b0,
++0x0000003c,
++0x00000054,
++0x00000052,
++0x00000053,
++0x000200f9,
++0x00000050,
++0x000200f8,
++0x00000050,
++0x000700f5,
++0x0000003c,
++0x00000055,
++0x0000004d,
++0x00000046,
++0x00000054,
++0x0000004f,
++0x000400a8,
++0x0000003c,
++0x00000056,
++0x00000055,
++0x000300f7,
++0x00000058,
++0x00000000,
++0x000400fa,
++0x00000056,
++0x00000057,
++0x00000058,
++0x000200f8,
++0x00000057,
++0x00050041,
++0x0000003e,
++0x00000059,
++0x00000033,
++0x00000047,
++0x0004003d,
++0x0000002a,
++0x0000005a,
++0x00000059,
++0x000500aa,
++0x0000003c,
++0x0000005b,
++0x0000005a,
++0x0000003d,
++0x000200f9,
++0x00000058,
++0x000200f8,
++0x00000058,
++0x000700f5,
++0x0000003c,
++0x0000005c,
++0x00000055,
++0x00000050,
++0x0000005b,
++0x00000057,
++0x000300f7,
++0x0000005e,
++0x00000000,
++0x000400fa,
++0x0000005c,
++0x0000005d,
++0x0000005e,
++0x000200f8,
++0x0000005d,
++0x000100fd,
++0x000200f8,
++0x0000005e,
++0x00050041,
++0x0000003e,
++0x00000061,
++0x00000033,
++0x0000003d,
++0x0004003d,
++0x0000002a,
++0x00000062,
++0x00000061,
++0x00050086,
++0x0000002a,
++0x00000063,
++0x00000062,
++0x00000053,
++0x0007000c,
++0x0000002a,
++0x00000064,
++0x00000001,
++0x00000029,
++0x00000063,
++0x00000047,
++0x0003003e,
++0x00000060,
++0x00000064,
++0x00050041,
++0x0000003e,
++0x00000067,
++0x0000002d,
++0x0000003d,
++0x0004003d,
++0x0000002a,
++0x00000068,
++0x00000067,
++0x0004003d,
++0x0000002a,
++0x00000069,
++0x00000060,
++0x000500ae,
++0x0000003c,
++0x0000006a,
++0x00000068,
++0x00000069,
++0x0003003e,
++0x00000066,
++0x0000006a,
++0x0004003d,
++0x0000003c,
++0x0000006c,
++0x00000066,
++0x000300f7,
++0x0000006f,
++0x00000000,
++0x000400fa,
++0x0000006c,
++0x0000006e,
++0x00000075,
++0x000200f8,
++0x0000006e,
++0x00050041,
++0x0000003e,
++0x00000070,
++0x00000033,
++0x0000003d,
++0x0004003d,
++0x0000002a,
++0x00000071,
++0x00000070,
++0x0004003d,
++0x0000002a,
++0x00000072,
++0x00000060,
++0x00050082,
++0x0000002a,
++0x00000073,
++0x00000071,
++0x00000072,
++0x0007000c,
++0x0000002a,
++0x00000074,
++0x00000001,
++0x00000029,
++0x00000073,
++0x00000047,
++0x0003003e,
++0x0000006d,
++0x00000074,
++0x000200f9,
++0x0000006f,
++0x000200f8,
++0x00000075,
++0x0004003d,
++0x0000002a,
++0x00000076,
++0x00000060,
++0x0003003e,
++0x0000006d,
++0x00000076,
++0x000200f9,
++0x0000006f,
++0x000200f8,
++0x0000006f,
++0x0004003d,
++0x0000002a,
++0x00000077,
++0x0000006d,
++0x0003003e,
++0x0000006b,
++0x00000077,
++0x0004003d,
++0x0000003c,
++0x00000079,
++0x00000066,
++0x000300f7,
++0x0000007c,
++0x00000000,
++0x000400fa,
++0x00000079,
++0x0000007b,
++0x00000081,
++0x000200f8,
++0x0000007b,
++0x00050041,
++0x0000003e,
++0x0000007d,
++0x0000002d,
++0x0000003d,
++0x0004003d,
++0x0000002a,
++0x0000007e,
++0x0000007d,
++0x0004003d,
++0x0000002a,
++0x0000007f,
++0x00000060,
++0x00050082,
++0x0000002a,
++0x00000080,
++0x0000007e,
++0x0000007f,
++0x0003003e,
++0x0000007a,
++0x00000080,
++0x000200f9,
++0x0000007c,
++0x000200f8,
++0x00000081,
++0x00050041,
++0x0000003e,
++0x00000082,
++0x0000002d,
++0x0000003d,
++0x0004003d,
++0x0000002a,
++0x00000083,
++0x00000082,
++0x0003003e,
++0x0000007a,
++0x00000083,
++0x000200f9,
++0x0000007c,
++0x000200f8,
++0x0000007c,
++0x0004003d,
++0x0000002a,
++0x00000084,
++0x0000007a,
++0x0003003e,
++0x00000078,
++0x00000084,
++0x0004003d,
++0x0000002a,
++0x00000088,
++0x00000078,
++0x00040070,
++0x00000006,
++0x00000089,
++0x00000088,
++0x00050081,
++0x00000006,
++0x0000008b,
++0x00000089,
++0x0000008a,
++0x0004003d,
++0x0000002a,
++0x0000008c,
++0x0000006b,
++0x00040070,
++0x00000006,
++0x0000008d,
++0x0000008c,
++0x00050088,
++0x00000006,
++0x0000008e,
++0x0000008b,
++0x0000008d,
++0x00050041,
++0x0000003e,
++0x0000008f,
++0x0000002d,
++0x00000047,
++0x0004003d,
++0x0000002a,
++0x00000090,
++0x0000008f,
++0x00040070,
++0x00000006,
++0x00000091,
++0x00000090,
++0x00050081,
++0x00000006,
++0x00000092,
++0x00000091,
++0x0000008a,
++0x00050041,
++0x0000003e,
++0x00000093,
++0x00000033,
++0x00000047,
++0x0004003d,
++0x0000002a,
++0x00000094,
++0x00000093,
++0x00040070,
++0x00000006,
++0x00000095,
++0x00000094,
++0x00050088,
++0x00000006,
++0x00000096,
++0x00000092,
++0x00000095,
++0x00050050,
++0x00000085,
++0x00000097,
++0x0000008e,
++0x00000096,
++0x0003003e,
++0x00000087,
++0x00000097,
++0x0004003d,
++0x0000003c,
++0x00000099,
++0x00000066,
++0x000600a9,
++0x00000006,
++0x0000009b,
++0x00000099,
++0x0000009a,
++0x0000000e,
++0x00050085,
++0x00000006,
++0x0000009d,
++0x0000009b,
++0x0000009c,
++0x0003003e,
++0x00000098,
++0x0000009d,
++0x00050041,
++0x00000007,
++0x000000a0,
++0x00000087,
++0x0000003d,
++0x0004003d,
++0x00000006,
++0x000000a1,
++0x000000a0,
++0x0003003e,
++0x0000009f,
++0x000000a1,
++0x0004003d,
++0x00000006,
++0x000000a3,
++0x00000098,
++0x0003003e,
++0x000000a2,
++0x000000a3,
++0x00060039,
++0x00000006,
++0x000000a4,
++0x0000000b,
++0x0000009f,
++0x000000a2,
++0x00050041,
++0x00000007,
++0x000000a5,
++0x00000087,
++0x00000047,
++0x0004003d,
++0x00000006,
++0x000000a6,
++0x000000a5,
++0x00050050,
++0x00000085,
++0x000000a7,
++0x000000a4,
++0x000000a6,
++0x0003003e,
++0x0000009e,
++0x000000a7,
++0x0004003d,
++0x000000aa,
++0x000000ad,
++0x000000ac,
++0x0004003d,
++0x00000085,
++0x000000ae,
++0x0000009e,
++0x00070058,
++0x000000af,
++0x000000b0,
++0x000000ad,
++0x000000ae,
++0x00000002,
++0x00000026,
++0x00050051,
++0x00000006,
++0x000000b1,
++0x000000b0,
++0x00000000,
++0x0003003e,
++0x000000a8,
++0x000000b1,
++0x00060041,
++0x000000b9,
++0x000000ba,
++0x000000b6,
++0x000000b7,
++0x000000b8,
++0x0004003d,
++0x00000006,
++0x000000bb,
++0x000000ba,
++0x00050081,
++0x00000006,
++0x000000bc,
++0x000000bb,
++0x0000008a,
++0x0004006d,
++0x0000002a,
++0x000000bd,
++0x000000bc,
++0x000500c7,
++0x0000002a,
++0x000000be,
++0x000000bd,
++0x00000047,
++0x000500ab,
++0x0000003c,
++0x000000bf,
++0x000000be,
++0x0000003d,
++0x0003003e,
++0x000000b2,
++0x000000bf,
++0x00060041,
++0x000000b9,
++0x000000c1,
++0x000000b6,
++0x000000b7,
++0x000000b8,
++0x0004003d,
++0x00000006,
++0x000000c2,
++0x000000c1,
++0x00050081,
++0x00000006,
++0x000000c3,
++0x000000c2,
++0x0000008a,
++0x0004006d,
++0x0000002a,
++0x000000c4,
++0x000000c3,
++0x000500c7,
++0x0000002a,
++0x000000c5,
++0x000000c4,
++0x00000053,
++0x000500ab,
++0x0000003c,
++0x000000c6,
++0x000000c5,
++0x0000003d,
++0x0003003e,
++0x000000c0,
++0x000000c6,
++0x0004003d,
++0x0000003c,
++0x000000c8,
++0x000000b2,
++0x000300f7,
++0x000000cb,
++0x00000000,
++0x000400fa,
++0x000000c8,
++0x000000ca,
++0x000000ce,
++0x000200f8,
++0x000000ca,
++0x0004003d,
++0x00000006,
++0x000000cc,
++0x000000a8,
++0x00050083,
++0x00000006,
++0x000000cd,
++0x0000000e,
++0x000000cc,
++0x0003003e,
++0x000000c9,
++0x000000cd,
++0x000200f9,
++0x000000cb,
++0x000200f8,
++0x000000ce,
++0x0004003d,
++0x00000006,
++0x000000cf,
++0x000000a8,
++0x0003003e,
++0x000000c9,
++0x000000cf,
++0x000200f9,
++0x000000cb,
++0x000200f8,
++0x000000cb,
++0x0004003d,
++0x00000006,
++0x000000d0,
++0x000000c9,
++0x0008000c,
++0x00000006,
++0x000000d1,
++0x00000001,
++0x0000002b,
++0x000000d0,
++0x00000026,
++0x0000000e,
++0x0003003e,
++0x000000c7,
++0x000000d1,
++0x0004003d,
++0x00000006,
++0x000000d5,
++0x000000c7,
++0x00050085,
++0x00000006,
++0x000000d7,
++0x000000d5,
++0x000000d6,
++0x00050083,
++0x00000006,
++0x000000d8,
++0x000000d4,
++0x000000d7,
++0x0007000c,
++0x00000006,
++0x000000d9,
++0x00000001,
++0x00000028,
++0x000000d8,
++0x0000001a,
++0x00050088,
++0x00000006,
++0x000000da,
++0x000000d3,
++0x000000d9,
++0x0003003e,
++0x000000d2,
++0x000000da,
++0x0004003d,
++0x00000006,
++0x000000dc,
++0x000000d2,
++0x0007000c,
++0x00000006,
++0x000000de,
++0x00000001,
++0x00000028,
++0x000000dc,
++0x000000dd,
++0x00050088,
++0x00000006,
++0x000000df,
++0x0000000e,
++0x000000de,
++0x0007000c,
++0x00000006,
++0x000000e1,
++0x00000001,
++0x00000025,
++0x000000df,
++0x000000e0,
++0x0003003e,
++0x000000db,
++0x000000e1,
++0x00060041,
++0x000000b9,
++0x000000e3,
++0x000000b6,
++0x000000b7,
++0x00000047,
++0x0004003d,
++0x00000006,
++0x000000e4,
++0x000000e3,
++0x0007000c,
++0x00000006,
++0x000000e6,
++0x00000001,
++0x00000028,
++0x000000e4,
++0x000000e5,
++0x0003003e,
++0x000000e2,
++0x000000e6,
++0x0004003d,
++0x00000006,
++0x000000e8,
++0x000000db,
++0x0004003d,
++0x00000006,
++0x000000e9,
++0x000000e2,
++0x00050088,
++0x00000006,
++0x000000ea,
++0x0000000e,
++0x000000e9,
++0x00050083,
++0x00000006,
++0x000000eb,
++0x000000e8,
++0x000000ea,
++0x00060041,
++0x000000b9,
++0x000000ec,
++0x000000b6,
++0x000000b7,
++0x0000003d,
++0x0004003d,
++0x00000006,
++0x000000ed,
++0x000000ec,
++0x00050085,
++0x00000006,
++0x000000ee,
++0x000000eb,
++0x000000ed,
++0x00060041,
++0x000000b9,
++0x000000ef,
++0x000000b6,
++0x000000b7,
++0x00000053,
++0x0004003d,
++0x00000006,
++0x000000f0,
++0x000000ef,
++0x0004007f,
++0x00000006,
++0x000000f1,
++0x000000f0,
++0x00060041,
++0x000000b9,
++0x000000f2,
++0x000000b6,
++0x000000b7,
++0x00000053,
++0x0004003d,
++0x00000006,
++0x000000f3,
++0x000000f2,
++0x0008000c,
++0x00000006,
++0x000000f4,
++0x00000001,
++0x0000002b,
++0x000000ee,
++0x000000f1,
++0x000000f3,
++0x0003003e,
++0x000000e7,
++0x000000f4,
++0x0004003d,
++0x0000003c,
++0x000000f6,
++0x00000066,
++0x000600a9,
++0x00000006,
++0x000000f7,
++0x000000f6,
++0x0000000e,
++0x0000009a,
++0x0003003e,
++0x000000f5,
++0x000000f7,
++0x0004003d,
++0x0000003c,
++0x000000f8,
++0x000000c0,
++0x000300f7,
++0x000000fa,
++0x00000000,
++0x000400fa,
++0x000000f8,
++0x000000f9,
++0x000000fa,
++0x000200f8,
++0x000000f9,
++0x0004003d,
++0x00000006,
++0x000000fb,
++0x000000f5,
++0x0004007f,
++0x00000006,
++0x000000fc,
++0x000000fb,
++0x0003003e,
++0x000000f5,
++0x000000fc,
++0x000200f9,
++0x000000fa,
++0x000200f8,
++0x000000fa,
++0x0004003d,
++0x00000006,
++0x000000fe,
++0x000000f5,
++0x0004003d,
++0x00000006,
++0x000000ff,
++0x000000e7,
++0x00050085,
++0x00000006,
++0x00000100,
++0x000000fe,
++0x000000ff,
++0x0003003e,
++0x000000fd,
++0x00000100,
++0x0004003d,
++0x00000006,
++0x00000102,
++0x000000fd,
++0x000500be,
++0x0000003c,
++0x00000103,
++0x00000102,
++0x00000026,
++0x000300f7,
++0x00000106,
++0x00000000,
++0x000400fa,
++0x00000103,
++0x00000105,
++0x0000010c,
++0x000200f8,
++0x00000105,
++0x0004003d,
++0x0000002a,
++0x00000107,
++0x0000006b,
++0x00050082,
++0x0000002a,
++0x00000108,
++0x00000107,
++0x00000047,
++0x0004003d,
++0x0000002a,
++0x00000109,
++0x00000078,
++0x00050082,
++0x0000002a,
++0x0000010a,
++0x00000108,
++0x00000109,
++0x00040070,
++0x00000006,
++0x0000010b,
++0x0000010a,
++0x0003003e,
++0x00000104,
++0x0000010b,
++0x000200f9,
++0x00000106,
++0x000200f8,
++0x0000010c,
++0x0004003d,
++0x0000002a,
++0x0000010d,
++0x00000078,
++0x00040070,
++0x00000006,
++0x0000010e,
++0x0000010d,
++0x0003003e,
++0x00000104,
++0x0000010e,
++0x000200f9,
++0x00000106,
++0x000200f8,
++0x00000106,
++0x0004003d,
++0x00000006,
++0x0000010f,
++0x00000104,
++0x0003003e,
++0x00000101,
++0x0000010f,
++0x0004003d,
++0x00000006,
++0x00000111,
++0x000000fd,
++0x0006000c,
++0x00000006,
++0x00000112,
++0x00000001,
++0x00000004,
++0x00000111,
++0x00050085,
++0x00000006,
++0x00000113,
++0x00000112,
++0x0000001c,
++0x0007000c,
++0x00000006,
++0x00000114,
++0x00000001,
++0x00000028,
++0x00000113,
++0x0000000e,
++0x0003003e,
++0x00000110,
++0x00000114,
++0x0004003d,
++0x00000006,
++0x00000116,
++0x00000101,
++0x0004003d,
++0x00000006,
++0x00000117,
++0x00000110,
++0x00050088,
++0x00000006,
++0x00000118,
++0x00000116,
++0x00000117,
++0x0008000c,
++0x00000006,
++0x00000119,
++0x00000001,
++0x0000002b,
++0x00000118,
++0x00000026,
++0x0000000e,
++0x0003003e,
++0x00000115,
++0x00000119,
++0x0004003d,
++0x00000006,
++0x0000011b,
++0x00000115,
++0x0004003d,
++0x00000006,
++0x0000011c,
++0x00000115,
++0x00050085,
++0x00000006,
++0x0000011d,
++0x0000011b,
++0x0000011c,
++0x0004003d,
++0x00000006,
++0x0000011f,
++0x00000115,
++0x00050085,
++0x00000006,
++0x00000120,
++0x0000001c,
++0x0000011f,
++0x00050083,
++0x00000006,
++0x00000121,
++0x0000011e,
++0x00000120,
++0x00050085,
++0x00000006,
++0x00000122,
++0x0000011d,
++0x00000121,
++0x0003003e,
++0x0000011a,
++0x00000122,
++0x0004003d,
++0x0000002a,
++0x00000124,
++0x0000006b,
++0x00040070,
++0x00000006,
++0x00000125,
++0x00000124,
++0x00050088,
++0x00000006,
++0x00000126,
++0x0000008a,
++0x00000125,
++0x0003003e,
++0x00000123,
++0x00000126,
++0x0004003d,
++0x00000006,
++0x00000129,
++0x00000098,
++0x00050041,
++0x00000007,
++0x0000012a,
++0x0000009e,
++0x0000003d,
++0x0004003d,
++0x00000006,
++0x0000012b,
++0x0000012a,
++0x00050085,
++0x00000006,
++0x0000012c,
++0x0000001c,
++0x0000012b,
++0x00050083,
++0x00000006,
++0x0000012d,
++0x0000000e,
++0x0000012c,
++0x00050085,
++0x00000006,
++0x0000012e,
++0x00000129,
++0x0000012d,
++0x00050081,
++0x00000006,
++0x0000012f,
++0x0000000e,
++0x0000012e,
++0x0007000c,
++0x00000006,
++0x00000130,
++0x00000001,
++0x00000028,
++0x00000128,
++0x0000012f,
++0x0003003e,
++0x00000127,
++0x00000130,
++0x00050041,
++0x00000007,
++0x00000132,
++0x0000009e,
++0x0000003d,
++0x0004003d,
++0x00000006,
++0x00000133,
++0x00000132,
++0x0004003d,
++0x00000006,
++0x00000134,
++0x000000fd,
++0x0004003d,
++0x00000006,
++0x00000135,
++0x0000011a,
++0x00050085,
++0x00000006,
++0x00000136,
++0x00000134,
++0x00000135,
++0x0004003d,
++0x0000002a,
++0x00000137,
++0x0000006b,
++0x00040070,
++0x00000006,
++0x00000138,
++0x00000137,
++0x0004003d,
++0x00000006,
++0x00000139,
++0x00000127,
++0x00050085,
++0x00000006,
++0x0000013a,
++0x00000138,
++0x00000139,
++0x00050088,
++0x00000006,
++0x0000013b,
++0x00000136,
++0x0000013a,
++0x00050081,
++0x00000006,
++0x0000013c,
++0x00000133,
++0x0000013b,
++0x0004003d,
++0x00000006,
++0x0000013d,
++0x00000123,
++0x0004003d,
++0x00000006,
++0x0000013e,
++0x00000123,
++0x00050083,
++0x00000006,
++0x0000013f,
++0x0000000e,
++0x0000013e,
++0x0008000c,
++0x00000006,
++0x00000140,
++0x00000001,
++0x0000002b,
++0x0000013c,
++0x0000013d,
++0x0000013f,
++0x0003003e,
++0x00000131,
++0x00000140,
++0x0004003d,
++0x000000aa,
++0x00000144,
++0x00000143,
++0x0004003d,
++0x00000006,
++0x00000145,
++0x00000131,
++0x00050041,
++0x00000007,
++0x00000146,
++0x0000009e,
++0x00000047,
++0x0004003d,
++0x00000006,
++0x00000147,
++0x00000146,
++0x00050050,
++0x00000085,
++0x00000148,
++0x00000145,
++0x00000147,
++0x00070058,
++0x000000af,
++0x00000149,
++0x00000144,
++0x00000148,
++0x00000002,
++0x00000026,
++0x0003003e,
++0x00000142,
++0x00000149,
++0x0004003d,
++0x00000034,
++0x0000014a,
++0x00000036,
++0x0004003d,
++0x0000002b,
++0x0000014b,
++0x0000002d,
++0x0004007c,
++0x00000039,
++0x0000014c,
++0x0000014b,
++0x0004003d,
++0x000000af,
++0x0000014e,
++0x00000142,
++0x0008004f,
++0x0000014d,
++0x0000014f,
++0x0000014e,
++0x0000014e,
++0x00000000,
++0x00000001,
++0x00000002,
++0x00050051,
++0x00000006,
++0x00000150,
++0x0000014f,
++0x00000000,
++0x00050051,
++0x00000006,
++0x00000151,
++0x0000014f,
++0x00000001,
++0x00050051,
++0x00000006,
++0x00000152,
++0x0000014f,
++0x00000002,
++0x00070050,
++0x000000af,
++0x00000153,
++0x00000150,
++0x00000151,
++0x00000152,
++0x0000000e,
++0x00040063,
++0x0000014a,
++0x0000014c,
++0x00000153,
++0x000100fd,
++0x00010038,
++0x00050036,
++0x00000006,
++0x0000000b,
++0x00000000,
++0x00000008,
++0x00030037,
++0x00000007,
++0x00000009,
++0x00030037,
++0x00000007,
++0x0000000a,
++0x000200f8,
++0x0000000c,
++0x0004003b,
++0x00000007,
++0x0000000d,
++0x00000007,
++0x0004003d,
++0x00000006,
++0x0000000f,
++0x0000000a,
++0x00050081,
++0x00000006,
++0x00000010,
++0x0000000e,
++0x0000000f,
++0x0004003d,
++0x00000006,
++0x00000011,
++0x0000000a,
++0x00050081,
++0x00000006,
++0x00000012,
++0x0000000e,
++0x00000011,
++0x00050085,
++0x00000006,
++0x00000013,
++0x00000010,
++0x00000012,
++0x0004003d,
++0x00000006,
++0x00000015,
++0x0000000a,
++0x00050085,
++0x00000006,
++0x00000016,
++0x00000014,
++0x00000015,
++0x0004003d,
++0x00000006,
++0x00000017,
++0x00000009,
++0x00050085,
++0x00000006,
++0x00000018,
++0x00000016,
++0x00000017,
++0x00050083,
++0x00000006,
++0x00000019,
++0x00000013,
++0x00000018,
++0x0007000c,
++0x00000006,
++0x0000001b,
++0x00000001,
++0x00000028,
++0x00000019,
++0x0000001a,
++0x0003003e,
++0x0000000d,
++0x0000001b,
++0x0004003d,
++0x00000006,
++0x0000001d,
++0x00000009,
++0x00050085,
++0x00000006,
++0x0000001e,
++0x0000001c,
++0x0000001d,
++0x0004003d,
++0x00000006,
++0x0000001f,
++0x0000000a,
++0x00050081,
++0x00000006,
++0x00000020,
++0x0000000e,
++0x0000001f,
++0x0004003d,
++0x00000006,
++0x00000021,
++0x0000000d,
++0x0006000c,
++0x00000006,
++0x00000022,
++0x00000001,
++0x0000001f,
++0x00000021,
++0x00050081,
++0x00000006,
++0x00000023,
++0x00000020,
++0x00000022,
++0x0007000c,
++0x00000006,
++0x00000024,
++0x00000001,
++0x00000028,
++0x00000023,
++0x0000001a,
++0x00050088,
++0x00000006,
++0x00000025,
++0x0000001e,
++0x00000024,
++0x0008000c,
++0x00000006,
++0x00000027,
++0x00000001,
++0x0000002b,
++0x00000025,
++0x00000026,
++0x0000000e,
++0x000200fe,
++0x00000027,
++0x00010038,
+diff --git a/dm/android/tools/build_eternal_stereo_clone.sh b/dm/android/tools/build_eternal_stereo_clone.sh
+new file mode 100755
+index 0000000..c5a12d4
+--- /dev/null
++++ b/dm/android/tools/build_eternal_stereo_clone.sh
+@@ -0,0 +1,103 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
++cd "$ROOT"
++
++fail() { printf 'build_eternal_stereo_clone: %s\n' "$*" >&2; exit 1; }
++ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
++NDK_VERSION=29.0.14206865
++NDK="$ANDROID_SDK/ndk/$NDK_VERSION"
++TOOLCHAIN="$NDK/build/cmake/android.toolchain.cmake"
++[[ -f "$TOOLCHAIN" ]] || fail "Android NDK $NDK_VERSION is required at $NDK"
++command -v cmake >/dev/null || fail 'cmake is required'
++command -v ninja >/dev/null || fail 'ninja is required'
++command -v spirv-val >/dev/null || fail 'spirv-val is required'
++command -v glslangValidator >/dev/null || fail 'glslangValidator is required'
++command -v python3 >/dev/null || fail 'python3 is required'
++
++GRADLE_BIN="${GRADLE_BIN:-gradle}"
++command -v "$GRADLE_BIN" >/dev/null || fail 'Gradle 9.6 or newer is required; set GRADLE_BIN if needed'
++GRADLE_VERSION="$("$GRADLE_BIN" --version | awk '/^Gradle / { print $2; exit }')"
++[[ -n "$GRADLE_VERSION" ]] || fail 'could not read the Gradle version'
++awk -v version="$GRADLE_VERSION" 'BEGIN { split(version, v, /[.]/); exit !((v[1] > 9) || (v[1] == 9 && v[2] >= 6)) }' \
++    || fail "Gradle 9.6 or newer is required; found $GRADLE_VERSION"
++
++PROFILE="${1:-sbs}"
++STEREO_3D_MAX=OFF
++STEREO_3D_MAX_FLAG=0
++case "$PROFILE" in
++    sbs)
++        STEREO_3D=OFF
++        STEREO_3D_FLAG=0
++        APP_ID=org.doometernal.port.magicv2stereo
++        BUILD_DIR=work/stereo-build-android
++        PREBUILT_ROOT="$ROOT/work/stereo-prebuilt"
++        OUTPUT_APK=dm/android/app/build/outputs/apk/debug/app-debug.apk
++        ;;
++    3d)
++        STEREO_3D=ON
++        STEREO_3D_FLAG=1
++        APP_ID=org.doometernal.port.magicv2stereo3d
++        BUILD_DIR=work/stereo-build-android-3d
++        PREBUILT_ROOT="$ROOT/work/stereo-prebuilt-3d"
++        OUTPUT_APK=work/stereo-artifacts/doom-eternal-3d.apk
++        ;;
++    3dmax)
++        STEREO_3D=ON
++        STEREO_3D_FLAG=1
++        STEREO_3D_MAX=ON
++        STEREO_3D_MAX_FLAG=1
++        APP_ID=org.doometernal.port.magicv2stereo3dmax
++        BUILD_DIR=work/stereo-build-android-3dmax
++        PREBUILT_ROOT="$ROOT/work/stereo-prebuilt-3dmax"
++        OUTPUT_APK=work/stereo-artifacts/doom-eternal-3d-max.apk
++        ;;
++    *) fail "profile must be 'sbs', '3d' or '3dmax'" ;;
++esac
++
++SHADER=dm/android/shaders/stereo_sbs.comp
++SPIRV=work/stereo-spirv/stereo_sbs.comp.spv
++INCLUDE=dm/android/shaders/stereo_sbs.comp.spv.inc
++mkdir -p work/stereo-spirv
++glslangValidator -V --target-env vulkan1.1 -S comp "$SHADER" -o "$SPIRV"
++spirv-val --target-env vulkan1.1 "$SPIRV"
++python3 -c 'import pathlib,struct; p=pathlib.Path("work/stereo-spirv/stereo_sbs.comp.spv"); b=p.read_bytes(); assert len(b)%4==0; w=struct.unpack("<"+"I"*(len(b)//4),b); pathlib.Path("dm/android/shaders/stereo_sbs.comp.spv.inc").write_text("\n".join("0x%08x,"%x for x in w)+"\n")'
++
++PREBUILT_DIR="$PREBUILT_ROOT/arm64-v8a"
++cmake -S dm/android -B "$BUILD_DIR" -G Ninja \
++    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
++    -DANDROID_ABI=arm64-v8a \
++    -DANDROID_PLATFORM=android-31 \
++    -DCMAKE_BUILD_TYPE=Release \
++    -DDM_GAME=eternal \
++    -DDM_ETERNAL_STEREO=ON \
++    -DDM_ETERNAL_STEREO_3D="$STEREO_3D" \
++    -DDM_ETERNAL_STEREO_3DMAX="$STEREO_3D_MAX"
++cmake --build "$BUILD_DIR" --target dm main_hook file_redirect_hook gsl_alloc_hook hook_impl --parallel "${BUILD_JOBS:-6}"
++
++mkdir -p "$PREBUILT_DIR"
++for library in libdm.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so; do
++    source="$BUILD_DIR/$library"
++    if [[ "$library" != libdm.so ]]; then source="$BUILD_DIR/adrenotools/src/hook/$library"; fi
++    [[ -f "$source" ]] || fail "native build did not produce $source"
++    cp "$source" "$PREBUILT_DIR/$library"
++done
++
++export ANDROID_HOME="$ANDROID_SDK" ANDROID_SDK_ROOT="$ANDROID_SDK"
++"$GRADLE_BIN" -p dm/android :app:assembleDebug \
++    -PdmGame=eternal \
++    -PdmAppId="$APP_ID" \
++    -PdmEternalStereo=1 \
++    -PdmEternalStereo3D="$STEREO_3D_FLAG" \
++    -PdmEternalStereo3DMax="$STEREO_3D_MAX_FLAG" \
++    -PdmPrebuiltJni="$PREBUILT_ROOT"
++
++BUILT_APK=dm/android/app/build/outputs/apk/debug/app-debug.apk
++[[ -f "$BUILT_APK" ]] || fail "Gradle reported success but the APK is missing: $BUILT_APK"
++if [[ "$PROFILE" != sbs ]]; then
++    mkdir -p "$(dirname "$OUTPUT_APK")"
++    cp "$BUILT_APK" "$OUTPUT_APK"
++fi
++shasum -a 256 "$OUTPUT_APK"
++printf 'Built isolated DOOM Eternal %s APK: %s\n' "$PROFILE" "$ROOT/$OUTPUT_APK"

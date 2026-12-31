@@ -1,0 +1,19 @@
+{
+  "base_commit": "a21711a53fff036a37645ea3bed77b1f98f9ab79",
+  "project": "Halo4Recomp-v1.2.0-SBS",
+  "scope": [
+    "third_party/rexglue/src/graphics/xnative/graphics_system.cpp",
+    "third_party/rexglue/src/graphics/xnative/graphics_system.h",
+    "third_party/rexglue/src/graphics/xnative/hdr_present_ps.glsl",
+    "third_party/rexglue/src/graphics/xnative/hdr_present_ps.inc",
+    "third_party/rexglue/src/graphics/xnative/shader_translator.cpp",
+    "third_party/rexglue/thirdparty/XenosRecomp/XenosRecomp/shader_recompiler.cpp",
+    "rexglue_glue/xd3d/d3d_hooks.cpp",
+    "games/halo4/game.cpp",
+    "cmake/rexglue.cmake"
+  ],
+  "license_note": "GPL-3.0; check nested component notices",
+  "patch_sha256": "9d600d0cb228652acfb8c6b3690fb58e8a9cfa5999e7e005b797db746cc3bd00",
+  "generated_shader_includes": "selected tracked text includes when changed",
+  "runtime_verified": false
+}

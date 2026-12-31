@@ -1,0 +1,22 @@
+{
+  "base_commit": "a0ddd9f1f6fabe8bbd36d6a260d0c343d5882153",
+  "project": "Elysium-Universal-Stereo-Engine-DOOM-Eternal",
+  "scope": [
+    "dm/android/CMakeLists.txt",
+    "dm/android/app/build.gradle",
+    "dm/android/vulkan_present.cpp",
+    "dm/gfx/vkn/vkn_mtf.c",
+    "dm/gfx/vkn/vkn_mtf.h",
+    "dm/host/hle_etr_vkn_frame.c",
+    "dm/host/hle_etr_vkn_pass.c",
+    "dm/host/hle_etr_wide.c",
+    "dm/host/hle_etr_wide.h",
+    "dm/android/shaders/stereo_sbs.comp",
+    "dm/android/shaders/stereo_sbs.comp.spv.inc",
+    "dm/android/tools/build_eternal_stereo_clone.sh"
+  ],
+  "license_note": "GPL-3.0; see upstream LICENSE and LICENSE-MIT",
+  "patch_sha256": "3c547d08d1fbea36dc38b8779a4c0de0d282ff56744fd001f307a8e7611d6c24",
+  "generated_shader_includes": "selected tracked text includes when changed",
+  "runtime_verified": false
+}

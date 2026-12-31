@@ -1,5 +1,7 @@
 # Diagnóstico reproducible de errores gráficos en juegos Android
 
+Para seguir un draw hasta su shader y regenerar el bytecode integrado, consulta [reparación reproducible de shaders](reparacion-shaders.md).
+
 ## Objetivo y límites
 
 Esta guía ayuda a separar defectos del encuadre de fallas del renderer y a evaluar correcciones en ports Android, recompilaciones, emuladores y capas de compatibilidad. No propone un driver, flag Vulkan ni parche universal. Una versión de APK, GPU, API gráfica y escena forman una combinación concreta; cualquier ajuste debe probarse en un clon reversible.

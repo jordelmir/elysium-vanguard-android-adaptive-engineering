@@ -1,0 +1,2245 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 51bbeb3..c155ae2 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -6,15 +6,31 @@ android {
+     ndkVersion = "27.3.13750724"
+     buildToolsVersion = "35.0.0"
+     defaultConfig {
+-        applicationId = "ch.plum.re2recomp"
++        applicationId = "ch.plum.re2recomp.sharedclone"
+         minSdk = 29
+         targetSdk = 35
+-        versionCode = 15
+-        versionName = "0.3.5"
++        versionCode = 18
++        versionName = "0.3.8-sbs-sharpen-sharedclone"
+         ndk { abiFilters += "arm64-v8a" }
+         val isLazy = System.getenv("RE2_LAZY_JIT") != "0"
+         buildConfigField("boolean", "LAZY_JIT", isLazy.toString())
+     }
++    flavorDimensions += "gameData"
++    productFlavors {
++        create("clone") {
++            dimension = "gameData"
++            buildConfigField("boolean", "SHARED_GAME_DATA", "true")
++            buildConfigField("boolean", "DATA_PROVIDER", "false")
++        }
++        create("broker") {
++            dimension = "gameData"
++            applicationId = "ch.plum.re2recomp"
++            versionNameSuffix = "-broker"
++            buildConfigField("boolean", "SHARED_GAME_DATA", "false")
++            buildConfigField("boolean", "DATA_PROVIDER", "true")
++        }
++    }
++    System.getenv("RE2_NATIVE_LIBS_DIR")?.let { sourceSets.getByName("main").jniLibs.srcDir(it) }
+     buildFeatures { buildConfig = true }
+     packaging {
+         jniLibs {
+diff --git a/android/app/src/main/java/ch/plum/re2recomp/Launcher.java b/android/app/src/main/java/ch/plum/re2recomp/Launcher.java
+index a6791a7..5dd89eb 100644
+--- a/android/app/src/main/java/ch/plum/re2recomp/Launcher.java
++++ b/android/app/src/main/java/ch/plum/re2recomp/Launcher.java
+@@ -48,8 +48,11 @@ public class Launcher extends Activity {
+     private ProgressBar bar;
+     private Button play, importBtn, packBtn, cancelBtn;
+     private Button presetBtn, resBtn, fpsBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
++    private Button shareDataBtn, refreshSharedBtn;
+     private android.os.ParcelFileDescriptor packFd;
+     private GameImporter importer;
++    private boolean sharedIndexRunning;
++    private boolean sharedIndexFailed;
+     private final Handler ui = new Handler(Looper.getMainLooper());
+ 
+     /** All mounted app-specific game directories (internal + removable SD cards). */
+@@ -110,6 +113,7 @@ public class Launcher extends Activity {
+ 
+     /** Locates installed game data across internal storage, removable SD card, and OBB dirs. */
+     static File gameDir(Activity a) {
++        if (BuildConfig.SHARED_GAME_DATA) return SharedGameClient.indexDir(a);
+         for (File d : allImportDirs(a)) {
+             if (GameImporter.installed(d)) return d;
+         }
+@@ -558,6 +562,22 @@ public class Launcher extends Activity {
+             toolsRow.addView(clearJitBtn, wp);
+             updateJitCacheButton();
+         }
++        if (BuildConfig.DATA_PROVIDER) {
++            shareDataBtn = new Button(this);
++            shareDataBtn.setOnClickListener(v -> toggleGameDataSharing());
++            toolsRow.addView(shareDataBtn, wp);
++            updateShareDataButton();
++        }
++        if (BuildConfig.SHARED_GAME_DATA) {
++            refreshSharedBtn = new Button(this);
++            refreshSharedBtn.setText(R.string.btn_refresh_shared);
++            refreshSharedBtn.setOnClickListener(v -> {
++                sharedIndexFailed = false;
++                SharedGameClient.invalidateIndex(this);
++                refresh();
++            });
++            toolsRow.addView(refreshSharedBtn, wp);
++        }
+         copyLogBtn = new Button(this);
+         copyLogBtn.setText(R.string.btn_copy_log);
+         copyLogBtn.setOnClickListener(v -> copyRuntimeLog());
+@@ -580,7 +600,7 @@ public class Launcher extends Activity {
+         sv.addView(col);
+         setContentView(sv);
+         refresh();
+-        if (getIntent().getBooleanExtra("autostart", false) && GameImporter.installed(gameDir(this))) {
++        if (getIntent().getBooleanExtra("autostart", false) && canStartGame()) {
+             startGame();
+         }
+     }
+@@ -589,10 +609,15 @@ public class Launcher extends Activity {
+         super.onResume();
+         updateJitCacheButton();
+         updateSettingButtons();
++        updateShareDataButton();
+         if (play != null && importer == null) refresh();
+     }
+ 
+     private void refresh() {
++        if (BuildConfig.SHARED_GAME_DATA) {
++            refreshSharedGame();
++            return;
++        }
+         File target = bestImportDir(this);
+         String targetKind = getString(isSdCard(this, target) ? R.string.status_source_sdcard : R.string.status_source_internal);
+         File obb = getObbDir();
+@@ -608,7 +633,7 @@ public class Launcher extends Activity {
+         boolean ok = GameImporter.installed(found);
+         List<File> packSearch = new ArrayList<>(allObbDirs(this));
+         packSearch.add(GameImporter.HUB_FALLBACK);
+-        File pack = ok ? null : GameImporter.findPack(packSearch);
++        File pack = (ok || BuildConfig.SHARED_GAME_DATA) ? null : GameImporter.findPack(packSearch);
+         if (pack != null && importer == null) { unpack(pack, pack::delete); return; }
+         play.setEnabled(ok);
+         if (ok) {
+@@ -622,10 +647,106 @@ public class Launcher extends Activity {
+         }
+     }
+ 
++    private void refreshSharedGame() {
++        helpView.setText(R.string.shared_help_text);
++        importBtn.setEnabled(false);
++        packBtn.setEnabled(false);
++        if (refreshSharedBtn != null) refreshSharedBtn.setEnabled(!sharedIndexRunning);
++        if (sharedIndexRunning) {
++            play.setEnabled(false);
++            status.setText(R.string.status_shared_indexing);
++            return;
++        }
++        if (!SharedGameClient.providerInstalled(this)) {
++            play.setEnabled(false);
++            status.setText(R.string.status_shared_provider_missing);
++            return;
++        }
++        int[] state = SharedGameClient.providerState(this);
++        if (state == null) {
++            play.setEnabled(false);
++            status.setText(R.string.status_shared_provider_unavailable);
++            return;
++        }
++        if (state[0] == 0) {
++            play.setEnabled(false);
++            status.setText(R.string.status_shared_disabled);
++            return;
++        }
++        if (state[1] == 0) {
++            play.setEnabled(false);
++            status.setText(R.string.status_shared_data_missing);
++            return;
++        }
++        File index = SharedGameClient.indexDir(this);
++        if (SharedGameClient.isIndexReady(this) && GameImporter.installed(index)) {
++            play.setEnabled(true);
++            status.setText(getString(R.string.status_shared_ready, index.getAbsolutePath()));
++            return;
++        }
++        play.setEnabled(false);
++        if (sharedIndexFailed) {
++            status.setText(R.string.status_shared_index_failed);
++            return;
++        }
++        startSharedIndexBuild();
++    }
++
++    private void startSharedIndexBuild() {
++        if (sharedIndexRunning) return;
++        sharedIndexRunning = true;
++        bar.setIndeterminate(true);
++        bar.setVisibility(View.VISIBLE);
++        play.setEnabled(false);
++        status.setText(R.string.status_shared_indexing);
++        new Thread(() -> {
++            boolean ok = SharedGameClient.buildIndex(getApplicationContext());
++            ui.post(() -> {
++                sharedIndexRunning = false;
++                sharedIndexFailed = !ok;
++                bar.setIndeterminate(false);
++                bar.setVisibility(View.GONE);
++                refreshSharedGame();
++            });
++        }, "re2-shared-index").start();
++    }
++
++    private void toggleGameDataSharing() {
++        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
++        boolean enabled = prefs.getBoolean(SharedGameProvider.PREF_SHARE_ENABLED, false);
++        new android.app.AlertDialog.Builder(this)
++                .setTitle(enabled ? R.string.shared_disable_title : R.string.shared_enable_title)
++                .setMessage(enabled ? R.string.shared_disable_message : R.string.shared_enable_message)
++                .setNegativeButton(R.string.btn_cancel, null)
++                .setPositiveButton(enabled ? R.string.btn_disable_sharing : R.string.btn_enable_sharing,
++                        (dialog, which) -> {
++                            prefs.edit().putBoolean(SharedGameProvider.PREF_SHARE_ENABLED, !enabled).apply();
++                            updateShareDataButton();
++                            refresh();
++                        })
++                .show();
++    }
++
++    private void updateShareDataButton() {
++        if (shareDataBtn == null || !BuildConfig.DATA_PROVIDER) return;
++        boolean enabled = getSharedPreferences(PREFS, MODE_PRIVATE)
++                .getBoolean(SharedGameProvider.PREF_SHARE_ENABLED, false);
++        shareDataBtn.setText(enabled ? R.string.btn_sharing_enabled : R.string.btn_share_game_data);
++    }
++
++    private boolean canStartGame() {
++        if (BuildConfig.SHARED_GAME_DATA) {
++            return SharedGameClient.hasRequiredGameData(this)
++                    && SharedGameClient.isIndexReady(this)
++                    && GameImporter.installed(SharedGameClient.indexDir(this));
++        }
++        return GameImporter.installed(gameDir(this));
++    }
++
+     private void setBusy(boolean busy) {
+-        play.setEnabled(!busy && GameImporter.installed(gameDir(this)));
+-        importBtn.setEnabled(!busy);
+-        packBtn.setEnabled(!busy);
++        play.setEnabled(!busy && canStartGame());
++        importBtn.setEnabled(!busy && !BuildConfig.SHARED_GAME_DATA);
++        packBtn.setEnabled(!busy && !BuildConfig.SHARED_GAME_DATA);
+         cancelBtn.setVisibility(busy ? View.VISIBLE : View.GONE);
+         bar.setVisibility(busy ? View.VISIBLE : View.GONE);
+     }
+@@ -669,6 +790,7 @@ public class Launcher extends Activity {
+         Intent i = new Intent(this, Re2Activity.class);
+         i.putExtra("game_dir", gameDir(this).getAbsolutePath());
+         i.putExtra("user_dir", userDir(this).getAbsolutePath());
++        i.putExtra("shared_game_data", BuildConfig.SHARED_GAME_DATA);
+         i.putExtra("save_dir", saveDir(this).getAbsolutePath());
+         i.putExtra("res_mode", p.getString(PREF_RES, defaultRes()));
+         i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
+diff --git a/android/app/src/main/java/ch/plum/re2recomp/Re2Activity.java b/android/app/src/main/java/ch/plum/re2recomp/Re2Activity.java
+index f86e690..6c075e5 100644
+--- a/android/app/src/main/java/ch/plum/re2recomp/Re2Activity.java
++++ b/android/app/src/main/java/ch/plum/re2recomp/Re2Activity.java
+@@ -110,12 +110,16 @@ public class Re2Activity extends SDLActivity {
+         String u = getIntent() != null ? getIntent().getStringExtra("user_dir") : null;
+         String userPath = u != null ? u : Launcher.userDir(this).getAbsolutePath();
+         seedBundledAotCache(this, new File(userPath, "jit_cache"));
+-        return new String[] {
+-            g != null ? g : Launcher.gameDir(this).getAbsolutePath(),
+-            userPath
+-        };
++        SharedGameClient.initialize(this);
++        boolean shared = BuildConfig.SHARED_GAME_DATA
++                && getIntent() != null && getIntent().getBooleanExtra("shared_game_data", false);
++        if (shared) nativeInitSharedGameBridge();
++        String gamePath = g != null ? g : Launcher.gameDir(this).getAbsolutePath();
++        return shared ? new String[] { gamePath, userPath, "shared" }
++                : new String[] { gamePath, userPath };
+     }
+ 
++    static native void nativeInitSharedGameBridge();
+     static native void nativeSetPad(int buttons, int lt, int rt, int lx, int ly, int rx, int ry);
+     static native void nativeTap(float x, float y);
+     static native void nativeLook(float dx, float dy);
+@@ -216,21 +220,36 @@ public class Re2Activity extends SDLActivity {
+             }
+         }
+ 
+-        /* Internal render resolution scaling (preserving exact device aspect ratio) */
++        /*
++         * SBS uses one complete game view per eye. Render that view at the aspect ratio of
++         * one half of the physical panel, while keeping the Android presentation surface
++         * at the full two-eye width. This lets RE Engine reveal the extra vertical field
++         * instead of letterboxing a 16:9 view or stretching/cropping it in the compositor.
++         */
+         String resMode = (in != null && in.hasExtra("res_mode")) ? in.getStringExtra("res_mode") : prefs.getString(Launcher.PREF_RES, "720");
++        DisplayMetrics dm = new DisplayMetrics();
++        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
++        int displayW = Math.max(dm.widthPixels, dm.heightPixels);
++        int displayH = Math.min(dm.widthPixels, dm.heightPixels);
++        int outputW = displayW;
++        int outputH = displayH;
+         if (!"native".equals(resMode)) {
+             int maxW = "540".equals(resMode) ? 960 : "900".equals(resMode) ? 1600 : "1080".equals(resMode) ? 1920 : 1280;
+-            DisplayMetrics dm = new DisplayMetrics();
+-            getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+-            int w = Math.max(dm.widthPixels, dm.heightPixels), h = Math.min(dm.widthPixels, dm.heightPixels);
+-            if (w > maxW) {
+-                int sw = maxW, sh = Math.round((float) h * maxW / w / 4f) * 4;
+-                Log.i("RE2Recomp", "render surface " + sw + "x" + sh + " (display " + w + "x" + h + ")");
+-                mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+-                mSurface.getHolder().setFixedSize(sw, sh);
+-                nativeSetenv("W64_RENDER_SIZE", sw + "x" + sh);
++            if (outputW > maxW) {
++                outputW = maxW;
++                outputH = Math.round((float) displayH * outputW / displayW / 4f) * 4;
+             }
+         }
++        outputW = Math.max(2, outputW & ~1);
++        outputH = Math.max(4, outputH & ~3);
++        int eyeW = Math.max(1, outputW / 2);
++        Log.i("RE2Recomp", "SBS output " + outputW + "x" + outputH
++                + "; per-eye render " + eyeW + "x" + outputH
++                + " (display " + displayW + "x" + displayH + ")");
++        mSurface.setLayoutParams(new RelativeLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        mSurface.getHolder().setFixedSize(outputW, outputH);
++        nativeSetenv("W64_RENDER_SIZE", eyeW + "x" + outputH);
+     }
+ 
+     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+diff --git a/android/app/src/main/res/values-de/strings.xml b/android/app/src/main/res/values-de/strings.xml
+index 3d6cd37..d64b629 100644
+--- a/android/app/src/main/res/values-de/strings.xml
++++ b/android/app/src/main/res/values-de/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">Resident Evil 2</string>
++    <string name="app_name">Resident Evil 2 Shared Clone</string>
+     <string name="subtitle_lazy">Clean-Room Lazy JIT für Android (v%1$s)</string>
+     <string name="subtitle_aot">ARM64 AOT + Lazy-JIT-Fallback für Android (v%1$s)</string>
+     <string name="btn_play">Spielen</string>
+@@ -43,6 +43,23 @@
+     <string name="status_source_sdcard">SD-Karte</string>
+     <string name="status_source_hub">OBB / Plum Hub</string>
+     <string name="status_no_data">Noch keine Spieldaten. Bitte deine PC-Version von Resident Evil 2 (DX11 Non-RT) importieren oder per USB/SD-Karte kopieren.</string>
++    <string name="status_shared_provider_missing">Die installierte Original-App enthält noch keinen schreibgeschützten Spieldaten-Provider. Beide Apps müssen mit demselben Signaturschlüssel gebaut werden.</string>
++    <string name="status_shared_provider_unavailable">Die Original-App ist nicht erreichbar. Öffne sie, aktiviere das schreibgeschützte Teilen und aktualisiere dann hier.</string>
++    <string name="status_shared_disabled">Das Teilen ist in der Original-App deaktiviert. Aktiviere es dort und aktualisiere dann hier.</string>
++    <string name="status_shared_data_missing">Der Provider der Original-App ist erreichbar, aber die RE2-Spieldateien wurden nicht gefunden.</string>
++    <string name="status_shared_indexing">Der leichte Dateipfad-Index wird vorbereitet. Die Spieldaten werden nicht kopiert.</string>
++    <string name="status_shared_index_failed">Der Dateipfad-Index konnte nicht erstellt werden. Prüfe, ob das Teilen in der Original-App aktiv ist, und aktualisiere.</string>
++    <string name="status_shared_ready">Die RE2-Dateien der Original-App sind über die schreibgeschützte Verbindung bereit (%1$s). Einstellungen und Spielstände bleiben getrennt.</string>
++    <string name="shared_help_text">Dieser Klon fordert Spieldateien bei Bedarf über einen signaturgeschützten, schreibgeschützten Provider der Original-App an. Im Cache liegen nur leere Pfadplatzhalter; die Spieldaten bleiben in der Original-App. Das Original-APK muss den Provider enthalten, und beide Builds benötigen denselben Signaturschlüssel.</string>
++    <string name="btn_refresh_shared">Gemeinsame Daten aktualisieren</string>
++    <string name="btn_share_game_data">Datenteilen aktivieren</string>
++    <string name="btn_sharing_enabled">Teilen aktiviert</string>
++    <string name="btn_enable_sharing">Schreibgeschütztes Teilen aktivieren</string>
++    <string name="btn_disable_sharing">Teilen deaktivieren</string>
++    <string name="shared_enable_title">RE2-Dateien mit dem Klon teilen?</string>
++    <string name="shared_enable_message">Der Klon kann die RE2-Dateien dieser App bei Bedarf lesen. Er kann sie weder ändern noch löschen. Einstellungen, Cache und Spielstände bleiben getrennt.</string>
++    <string name="shared_disable_title">Spieldatenfreigabe deaktivieren?</string>
++    <string name="shared_disable_message">Der Klon kann dann keine Spieldateien mehr von dieser App öffnen.</string>
+     <string name="status_jit_cache_cleared">JIT-Code-Cache geleert. Funktionen werden beim nächsten Start frisch kompiliert.</string>
+     <string name="status_jit_cache_empty">leer</string>
+     <string name="status_log_copied">Diagnose-Header + Runtime-Log in die Zwischenablage kopiert (%1$d KB).</string>
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index c830a16..17824aa 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">Resident Evil 2</string>
++    <string name="app_name">Resident Evil 2 Shared Clone</string>
+     <string name="subtitle_lazy">Clean-Room Lazy JIT for Android (v%1$s)</string>
+     <string name="subtitle_aot">ARM64 AOT + Lazy JIT Fallback for Android (v%1$s)</string>
+     <string name="btn_play">Play</string>
+@@ -43,6 +43,23 @@
+     <string name="status_source_sdcard">SD card</string>
+     <string name="status_source_hub">OBB / Plum Hub</string>
+     <string name="status_no_data">No game data yet. Import your PC copy of Resident Evil 2 (DX11 non-RT) or copy it via USB/SD card.</string>
++    <string name="status_shared_provider_missing">The installed original app does not include the read-only game-data provider yet. Both apps must be built with the same signing key.</string>
++    <string name="status_shared_provider_unavailable">Could not connect to the original app. Open it, enable read-only sharing, then refresh here.</string>
++    <string name="status_shared_disabled">Read-only sharing is off in the original app. Enable it there, then refresh here.</string>
++    <string name="status_shared_data_missing">The original app provider is available, but its RE2 game files were not found.</string>
++    <string name="status_shared_indexing">Preparing the lightweight game-file index. The game bytes are not being copied.</string>
++    <string name="status_shared_index_failed">Could not prepare the game-file index. Check that sharing is enabled in the original app, then refresh.</string>
++    <string name="status_shared_ready">Original RE2 files are ready through the read-only bridge (%1$s). Settings and saves stay separate.</string>
++    <string name="shared_help_text">This clone requests game files from the original app through a signature-protected, read-only provider. It stores only empty path placeholders in its cache; game assets remain in the original app. The original APK must include the provider and both builds must use the same signing key.</string>
++    <string name="btn_refresh_shared">Refresh shared data</string>
++    <string name="btn_share_game_data">Enable data sharing</string>
++    <string name="btn_sharing_enabled">Sharing enabled</string>
++    <string name="btn_enable_sharing">Enable read-only sharing</string>
++    <string name="btn_disable_sharing">Disable sharing</string>
++    <string name="shared_enable_title">Share RE2 files with the clone?</string>
++    <string name="shared_enable_message">The clone can read this app’s RE2 game files on demand. It cannot write or delete them. Settings, caches and saves remain separate.</string>
++    <string name="shared_disable_title">Disable game-data sharing?</string>
++    <string name="shared_disable_message">The clone will no longer be able to open game files from this app.</string>
+     <string name="status_jit_cache_cleared">JIT code cache cleared. Functions will recompile cleanly on next launch.</string>
+     <string name="status_jit_cache_empty">empty</string>
+     <string name="status_log_copied">Diagnostic header + runtime log copied to clipboard (%1$d KB).</string>
+diff --git a/android/native/android_main.c b/android/native/android_main.c
+index 8878c6b..019c8b6 100644
+--- a/android/native/android_main.c
++++ b/android/native/android_main.c
+@@ -41,6 +41,99 @@ CPU *w64_cpu(void);
+ const char *w64_current_hostfn(void);
+ int w64_user32_mode(int i, int *w, int *h);
+ 
++/* Shared-data broker bridge: the clone receives read-only PFDs from Java on demand. */
++static JavaVM *g_java_vm;
++static jclass g_shared_client_class;
++static jmethodID g_shared_open_method;
++static jmethodID g_shared_stat_method;
++static pthread_mutex_t g_shared_jni_mu = PTHREAD_MUTEX_INITIALIZER;
++
++JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
++{
++    (void)reserved;
++    g_java_vm = vm;
++    return JNI_VERSION_1_6;
++}
++
++static JNIEnv *shared_jni_env(int *attached)
++{
++    if (attached) *attached = 0;
++    if (!g_java_vm) return NULL;
++    JNIEnv *env = NULL;
++    jint rc = (*g_java_vm)->GetEnv(g_java_vm, (void **)&env, JNI_VERSION_1_6);
++    if (rc == JNI_OK) return env;
++    if (rc != JNI_EDETACHED || (*g_java_vm)->AttachCurrentThread(g_java_vm, &env, NULL) != JNI_OK)
++        return NULL;
++    if (attached) *attached = 1;
++    return env;
++}
++
++JNIEXPORT void JNICALL Java_ch_plum_re2recomp_Re2Activity_nativeInitSharedGameBridge(JNIEnv *env, jclass cls)
++{
++    (void)cls;
++    pthread_mutex_lock(&g_shared_jni_mu);
++    if (!g_shared_client_class) {
++        jclass local = (*env)->FindClass(env, "ch/plum/re2recomp/SharedGameClient");
++        if (local) {
++            g_shared_client_class = (jclass)(*env)->NewGlobalRef(env, local);
++            (*env)->DeleteLocalRef(env, local);
++            if (g_shared_client_class) {
++                g_shared_open_method = (*env)->GetStaticMethodID(env, g_shared_client_class,
++                        "openFdForNative", "(Ljava/lang/String;)I");
++                g_shared_stat_method = (*env)->GetStaticMethodID(env, g_shared_client_class,
++                        "statForNative", "(Ljava/lang/String;)[J");
++            }
++        }
++        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
++    }
++    int ready = g_shared_client_class && g_shared_open_method && g_shared_stat_method;
++    pthread_mutex_unlock(&g_shared_jni_mu);
++    __android_log_print(ready ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "RE2SharedGame",
++            "JNI game-data bridge %s", ready ? "ready" : "unavailable");
++}
++
++int w64_shared_game_open_fd(const char *relative_path)
++{
++    if (!relative_path || !g_shared_open_method || !g_shared_client_class) return -1;
++    int attached = 0;
++    JNIEnv *env = shared_jni_env(&attached);
++    if (!env) return -1;
++    jstring path = (*env)->NewStringUTF(env, relative_path);
++    jint fd = path ? (*env)->CallStaticIntMethod(env, g_shared_client_class, g_shared_open_method, path) : -1;
++    if (path) (*env)->DeleteLocalRef(env, path);
++    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); fd = -1; }
++    if (attached) (*g_java_vm)->DetachCurrentThread(g_java_vm);
++    return (int)fd;
++}
++
++int w64_shared_game_file_stat(const char *relative_path, uint64_t *size_out,
++                              uint64_t *mtime_ms_out, int *is_dir_out)
++{
++    if (!relative_path || !g_shared_stat_method || !g_shared_client_class) return -1;
++    int attached = 0;
++    JNIEnv *env = shared_jni_env(&attached);
++    if (!env) return -1;
++    jstring path = (*env)->NewStringUTF(env, relative_path);
++    jlongArray values = path ? (jlongArray)(*env)->CallStaticObjectMethod(
++            env, g_shared_client_class, g_shared_stat_method, path) : NULL;
++    int result = -1;
++    if (path) (*env)->DeleteLocalRef(env, path);
++    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
++    if (values && (*env)->GetArrayLength(env, values) >= 3) {
++        jlong v[3] = { 0, 0, 0 };
++        (*env)->GetLongArrayRegion(env, values, 0, 3, v);
++        if (!(*env)->ExceptionCheck(env)) {
++            if (size_out) *size_out = (uint64_t)v[0];
++            if (mtime_ms_out) *mtime_ms_out = (uint64_t)v[1];
++            if (is_dir_out) *is_dir_out = v[2] != 0;
++            result = 0;
++        } else (*env)->ExceptionClear(env);
++    }
++    if (values) (*env)->DeleteLocalRef(env, values);
++    if (attached) (*g_java_vm)->DetachCurrentThread(g_java_vm);
++    return result;
++}
++
+ static void on_fault(int sig, siginfo_t *si, void *uc)
+ {
+     void *hpc = NULL;
+@@ -476,8 +569,18 @@ static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, co
+ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
+ {
+     env_from_property();
++    /* RE2 SBS pilot: settings remain overridable through debug.re2recomp.env. */
++    setenv("RE2_VR_SBS", "1", 0);
++    setenv("RE2_VR_CENTER", "0.32", 0);
++    setenv("RE2_VR_BASELINE", "80", 0);
++    setenv("RE2_VR_FOCUS", "0.985", 0);
++    setenv("RE2_VR_MAX", "48", 0);
++    setenv("RE2_VR_REVERSE_Z", "0", 0);
++    setenv("RE2_VR_DEBUG_DEPTH", "0", 0);
+     snprintf(w64_gamedir, sizeof w64_gamedir, "%s", argc > 1 ? argv[1] : "/sdcard/Android/data/ch.plum.re2recomp/files/game");
+     snprintf(w64_userdir, sizeof w64_userdir, "%s", argc > 2 ? argv[2] : "/sdcard/Android/data/ch.plum.re2recomp/files/user");
++    w64_shared_game_mode = argc > 3 && argv[3] && !strcmp(argv[3], "shared");
++    w64_log("[shared-data] mode=%s game-root=%s", w64_shared_game_mode ? "brokered-read-only" : "local", w64_gamedir);
+     mkdir(w64_userdir, 0777);
+     setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
+     setenv("DXVK_LOG_PATH", w64_userdir, 0);
+diff --git a/gfx/dxvk/hp_wsi.cpp b/gfx/dxvk/hp_wsi.cpp
+index 8e22d2d..061fbaf 100644
+--- a/gfx/dxvk/hp_wsi.cpp
++++ b/gfx/dxvk/hp_wsi.cpp
+@@ -10,6 +10,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+ #include <mutex>
+ #include <condition_variable>
+@@ -47,6 +48,13 @@ Window g_xwindow = 0;
+ // the same HMONITOR as runtime/src/user32.c (HMONITOR_1): Unity pairs the DXGI output with
+ // MonitorFromWindow by this value, and lists Screen.resolutions from that output
+ HMONITOR monitor() { return reinterpret_cast<HMONITOR>(uintptr_t{0x10001}); }
++bool stereo_sbs() {
++    const char* mode = std::getenv("RE2_VR_SBS");
++    return mode != nullptr && *mode != '\0' && std::strcmp(mode, "0") != 0;
++}
++uint32_t output_width() {
++    return stereo_sbs() && g_screen_w <= UINT32_MAX / 2 ? g_screen_w * 2 : g_screen_w;
++}
+ bool have_target() {
+ #ifdef __ANDROID__
+     return g_window != nullptr;
+@@ -61,9 +69,8 @@ void hp_wsi_get_screen(uint32_t* w, uint32_t* h) { std::lock_guard<std::mutex> l
+ void* hp_wsi_window_handle(void) { std::lock_guard<std::mutex> l(g_mu); return g_handle; }
+ 
+ #ifdef __ANDROID__
+-// The game's screen (render size): DXGI's output modes and the window size come from it, and
+-// the surface buffers are given that size. Without it the surface could still report the
+-// display size when the game starts, and the game then rendered into part of a bigger back buffer.
++// The virtual monitor reports a per-eye render size to the game. The Android surface keeps
++// the full SBS width, so each eye receives a complete view at the panel's real half-screen ratio.
+ static bool g_screen_fixed = false;
+ static std::atomic<uint64_t> g_surface_gen{0};
+ static void hp_wsi_notify_gate(void);
+@@ -72,7 +79,10 @@ int hp_wsi_has_window(void) { std::lock_guard<std::mutex> l(g_mu); return g_wind
+ void hp_wsi_set_screen(uint32_t w, uint32_t h) {
+     std::lock_guard<std::mutex> l(g_mu);
+     g_screen_w = w; g_screen_h = h; g_screen_fixed = true;
+-    if (g_window) ANativeWindow_setBuffersGeometry(g_window, (int32_t)w, (int32_t)h, 0);
++    if (g_window && ANativeWindow_setBuffersGeometry(
++            g_window, (int32_t)output_width(), (int32_t)h, 0) == 0) {
++        g_buf_w = output_width(); g_buf_h = h;
++    }
+ }
+ void* hp_wsi_set_window(ANativeWindow* window) {
+     {
+@@ -80,12 +90,19 @@ void* hp_wsi_set_window(ANativeWindow* window) {
+         if (window == g_window) return g_handle;
+         if (window) {
+             ANativeWindow_acquire(window);
+-            if (g_screen_fixed) ANativeWindow_setBuffersGeometry(window, (int32_t)g_screen_w, (int32_t)g_screen_h, 0);
+-            else { g_screen_w = (uint32_t)ANativeWindow_getWidth(window); g_screen_h = (uint32_t)ANativeWindow_getHeight(window); }
++            if (g_screen_fixed) {
++                uint32_t out_w = output_width();
++                ANativeWindow_setBuffersGeometry(window, (int32_t)out_w, (int32_t)g_screen_h, 0);
++                g_buf_w = out_w; g_buf_h = g_screen_h;
++            } else {
++                g_screen_w = (uint32_t)ANativeWindow_getWidth(window);
++                g_screen_h = (uint32_t)ANativeWindow_getHeight(window);
++                g_buf_w = g_screen_w; g_buf_h = g_screen_h;
++            }
+         }
+         if (g_window) ANativeWindow_release(g_window);
+         g_window = window;
+-        g_buf_w = g_buf_h = 0;
++        if (!window) g_buf_w = g_buf_h = 0;
+         g_surface_gen.fetch_add(1, std::memory_order_release);
+         // The HWND token stays the same for the life of the process: the swap chain keeps
+         // it, and a new surface after a pause must still be "its" window.
+@@ -225,13 +242,14 @@ bool getDisplayMode(HMONITOR h, uint32_t i, WsiMode* m) {
+ void getWindowSize(HWND window, uint32_t* w, uint32_t* h) {
+     std::lock_guard<std::mutex> l(g_mu);
+     bool ok = have_target() && window != nullptr;   // any game HWND: the runtime has one surface
+-    if (w) *w = ok ? (g_buf_w ? g_buf_w : g_screen_w) : 0;
++    if (w) *w = ok ? (g_buf_w ? g_buf_w : output_width()) : 0;
+     if (h) *h = ok ? (g_buf_h ? g_buf_h : g_screen_h) : 0;
+ }
+ void resizeWindow(HWND window, DxvkWindowState*, uint32_t w, uint32_t h) {
+     std::lock_guard<std::mutex> l(g_mu);
+ #ifdef __ANDROID__
+-    if (g_window && window && ANativeWindow_setBuffersGeometry(g_window, (int32_t)w, (int32_t)h, 0) == 0) { g_buf_w = w; g_buf_h = h; }
++    uint32_t out_w = stereo_sbs() && w <= UINT32_MAX / 2 ? w * 2 : w;
++    if (g_window && window && ANativeWindow_setBuffersGeometry(g_window, (int32_t)out_w, (int32_t)h, 0) == 0) { g_buf_w = out_w; g_buf_h = h; }
+ #else
+     (void)window; (void)w; (void)h;
+ #endif
+diff --git a/gfx/dxvk/prepare.py b/gfx/dxvk/prepare.py
+index dacfceb..2bff057 100644
+--- a/gfx/dxvk/prepare.py
++++ b/gfx/dxvk/prepare.py
+@@ -1805,6 +1805,343 @@ replace("src/dxvk/dxvk_context.cpp",
+         "    if (m_flags.test(DxvkContextFlag::GpRenderPassBound)) {\n"
+         "      if (m_profFrame) m_profReadback++;\n")
+ 
++# ---- RE2 depth-based SBS presentation pilot --------------------------------
++# Preserve the game's own D3D11 depth target for a final depth-reprojected SBS pass.
++# This synthesizes 2.5D eye views; it is not dual-camera rendering or 6DoF VR.
++shutil.copy2(here / "stereo_present.frag",
++             args.output / "src/dxvk/shaders/dxvk_present_frag_stereo.frag")
++
++replace("src/d3d11/d3d11_texture.cpp",
++        '#include "d3d11_texture.h"\n',
++        '#include "d3d11_texture.h"\n#include <cstdlib>\n#include <cstring>\n', 1)
++replace("src/d3d11/d3d11_texture.cpp",
++        "    // Check if we can actually create the image\n"
++        "    if (!CheckImageSupport(&imageInfo, imageInfo.tiling)) {",
++        "    // RE2 VR pilot: request sampleable depth only for the SBS compositor.\n"
++        "    const char* hpStereo = std::getenv(\"RE2_VR_SBS\");\n"
++        "    bool hpHadSampledUsage = imageInfo.usage & VK_IMAGE_USAGE_SAMPLED_BIT;\n"
++        "    VkPipelineStageFlags hpOriginalStages = imageInfo.stages;\n"
++        "    VkAccessFlags hpOriginalAccess = imageInfo.access;\n"
++        "    if (hpStereo && std::strcmp(hpStereo, \"0\") != 0\n"
++        "     && imageInfo.sampleCount == VK_SAMPLE_COUNT_1_BIT\n"
++        "     && (m_desc.BindFlags & D3D11_BIND_DEPTH_STENCIL)\n"
++        "     && !(m_desc.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {\n"
++        "      imageInfo.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;\n"
++        "      imageInfo.stages |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;\n"
++        "      imageInfo.access |= VK_ACCESS_SHADER_READ_BIT;\n"
++        "      if (!CheckImageSupport(&imageInfo, imageInfo.tiling) && !hpHadSampledUsage) {\n"
++        "        imageInfo.usage &= ~VK_IMAGE_USAGE_SAMPLED_BIT;\n"
++        "        imageInfo.stages = hpOriginalStages;\n"
++        "        imageInfo.access = hpOriginalAccess;\n"
++        "      }\n"
++        "    }\n\n"
++        "    // Check if we can actually create the image\n"
++        "    if (!CheckImageSupport(&imageInfo, imageInfo.tiling)) {")
++
++replace("src/d3d11/d3d11_view_dsv.h",
++        "    Rc<DxvkImageView> GetImageView() const {\n      return m_view;\n    }\n",
++        "    Rc<DxvkImageView> GetImageView() const {\n      return m_view;\n    }\n\n"
++        "    Rc<DxvkImageView> GetStereoSampleView() const {\n      return m_sampleView;\n    }\n")
++replace("src/d3d11/d3d11_view_dsv.h",
++        "    Rc<DxvkImageView>                 m_view;\n",
++        "    Rc<DxvkImageView>                 m_view;\n"
++        "    Rc<DxvkImageView>                 m_sampleView;\n")
++replace("src/d3d11/d3d11_view_dsv.cpp",
++        "    m_view = pDevice->GetDXVKDevice()->createImageView(\n"
++        "      GetCommonTexture(pResource)->GetImage(), viewInfo);",
++        "    auto depthImage = GetCommonTexture(pResource)->GetImage();\n"
++        "    m_view = pDevice->GetDXVKDevice()->createImageView(depthImage, viewInfo);\n"
++        "\n"
++        "    if (depthImage->info().sampleCount == VK_SAMPLE_COUNT_1_BIT\n"
++        "     && (depthImage->info().usage & VK_IMAGE_USAGE_SAMPLED_BIT)\n"
++        "     && viewInfo.type == VK_IMAGE_VIEW_TYPE_2D && viewInfo.numLayers == 1) {\n"
++        "      DxvkImageViewCreateInfo sampleInfo = viewInfo;\n"
++        "      sampleInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT;\n"
++        "      sampleInfo.aspect = VK_IMAGE_ASPECT_DEPTH_BIT;\n"
++        "      m_sampleView = pDevice->GetDXVKDevice()->createImageView(depthImage, sampleInfo);\n"
++        "    }")
++
++replace("src/d3d11/d3d11_context_imm.h",
++        "    void SynchronizeCsThread();\n",
++        "    void SynchronizeCsThread();\n\n"
++        "    Rc<DxvkImageView> GetStereoDepthView();\n")
++replace("src/d3d11/d3d11_context_imm.cpp",
++        '#include "d3d11_texture.h"\n',
++        '#include "d3d11_texture.h"\n#include "d3d11_view_dsv.h"\n')
++replace("src/d3d11/d3d11_context_imm.cpp",
++        "namespace dxvk {\n  \n",
++        "namespace dxvk {\n  \n"
++        "  Rc<DxvkImageView> D3D11ImmediateContext::GetStereoDepthView() {\n"
++        "    auto lock = LockContext();\n"
++        "    auto* dsv = m_state.om.depthStencilView.ptr();\n"
++        "    static bool stereoDepthDiagnosticLogged = false;\n"
++        "    if (dsv == nullptr) {\n"
++        "      if (!stereoDepthDiagnosticLogged) {\n"
++        "        stereoDepthDiagnosticLogged = true;\n"
++        "        Logger::warn(\"RE2 SBS depth probe: no DSV remains bound at Present\");\n"
++        "      }\n"
++        "      return Rc<DxvkImageView>();\n"
++        "    }\n"
++        "    Rc<DxvkImageView> sampleView = dsv->GetStereoSampleView();\n"
++        "    if (sampleView == nullptr && !stereoDepthDiagnosticLogged) {\n"
++        "      stereoDepthDiagnosticLogged = true;\n"
++        "      Logger::warn(\"RE2 SBS depth probe: current DSV has no sampleable single-sample view\");\n"
++        "    }\n"
++        "    return sampleView;\n"
++        "  }\n\n")
++
++replace("src/dxvk/dxvk_swapchain_blitter.h",
++        "      Gamma = 1,\n",
++        "      Gamma = 1,\n"
++        "      Depth = 2,\n")
++replace("src/dxvk/dxvk_swapchain_blitter.h",
++        "    struct PresenterArgs {\n"
++        "      VkOffset2D srcOffset;\n"
++        "      union {\n"
++        "        VkExtent2D srcExtent;\n"
++        "        VkOffset2D dstOffset;\n"
++        "      };\n"
++        "    };\n",
++        "    struct PresenterArgs {\n"
++        "      VkOffset2D srcOffset;\n"
++        "      union {\n"
++        "        VkExtent2D srcExtent;\n"
++        "        VkOffset2D dstOffset;\n"
++        "      };\n"
++        "    };\n\n"
++        "    struct StereoPresenterArgs {\n"
++        "      VkOffset2D srcOffset;\n"
++        "      VkOffset2D dstOffset;\n"
++        "      VkExtent2D srcExtent;\n"
++        "      VkExtent2D dstExtent;\n"
++        "      float stereo[4];\n"
++        "      int32_t control[4];\n"
++        "    };\n")
++replace("src/dxvk/dxvk_swapchain_blitter.h",
++        "    /**\n"
++        "     * \\brief Sets gamma ramp\n"
++        "     *\n"
++        "     * If the number of control points is non-zero, this\n"
++        "     * will create a texture containing a gamma ramp that\n"
++        "     * will be used for presentation.\n"
++        "     * \\param [in] cpCount Number of control points\n"
++        "     * \\param [in] cpData Control point data\n"
++        "     */\n"
++        "    void setGammaRamp(\n",
++        "    /**\n"
++        "     * \\brief Records the depth-reprojected SBS presentation pass.\n"
++        "     * Depth mode reprojects a single frame; fallback mode presents a flat SBS plane.\n"
++        "     */\n"
++        "    bool presentStereoImage(\n"
++        "            DxvkContext*        ctx,\n"
++        "      const Rc<DxvkImageView>&  dstView,\n"
++        "            VkRect2D            dstRect,\n"
++        "      const Rc<DxvkImageView>&  srcView,\n"
++        "            VkRect2D            srcRect,\n"
++        "      const Rc<DxvkImageView>&  depthView,\n"
++        "            float               centerCurve,\n"
++        "            float               baselinePx,\n"
++        "            float               focusDepth,\n"
++        "            float               maxDisparityPx,\n"
++        "            bool                reverseZ,\n"
++        "            bool                debugDepth,\n"
++        "            bool                flatPlaneFallback = false);\n\n"
++        "    /**\n"
++        "     * \\brief Sets gamma ramp\n"
++        "     *\n"
++        "     * If the number of control points is non-zero, this\n"
++        "     * will create a texture containing a gamma ramp that\n"
++        "     * will be used for presentation.\n"
++        "     * \\param [in] cpCount Number of control points\n"
++        "     * \\param [in] cpData Control point data\n"
++        "     */\n"
++        "    void setGammaRamp(\n")
++replace("src/dxvk/dxvk_swapchain_blitter.h",
++        "    Rc<DxvkShader>      m_fsResolve;\n",
++        "    Rc<DxvkShader>      m_fsResolve;\n"
++        "    Rc<DxvkShader>      m_fsStereo;\n")
++replace("src/dxvk/dxvk_swapchain_blitter.h",
++        "            VkRect2D            srcRect);\n\n"
++        "    void resolve(",
++        "            VkRect2D            srcRect,\n"
++        "      const Rc<DxvkImageView>&  depthView = nullptr,\n"
++        "      const StereoPresenterArgs* stereoArgs = nullptr);\n\n"
++        "    void resolve(")
++
++replace("src/dxvk/dxvk_swapchain_blitter.cpp",
++        "#include <dxvk_present_frag_ms_amd.h>\n",
++        "#include <dxvk_present_frag_ms_amd.h>\n"
++        "#include <dxvk_present_frag_stereo.h>\n")
++replace("src/dxvk/dxvk_swapchain_blitter.cpp",
++        "  void DxvkSwapchainBlitter::setGammaRamp(\n",
++        "  bool DxvkSwapchainBlitter::presentStereoImage(\n"
++        "          DxvkContext*        ctx,\n"
++        "    const Rc<DxvkImageView>&  dstView,\n"
++        "          VkRect2D            dstRect,\n"
++        "    const Rc<DxvkImageView>&  srcView,\n"
++        "          VkRect2D            srcRect,\n"
++        "    const Rc<DxvkImageView>&  depthView,\n"
++        "          float               centerCurve,\n"
++        "          float               baselinePx,\n"
++        "          float               focusDepth,\n"
++        "          float               maxDisparityPx,\n"
++        "          bool                reverseZ,\n"
++        "          bool                debugDepth,\n"
++        "          bool                flatPlaneFallback) {\n"
++        "    if (depthView == nullptr\n"
++        "     || srcView->imageInfo().sampleCount != VK_SAMPLE_COUNT_1_BIT\n"
++        "     || depthView->imageInfo().sampleCount != VK_SAMPLE_COUNT_1_BIT)\n"
++        "      return false;\n"
++        "\n"
++        "    if (!dstRect.extent.width || !dstRect.extent.height) {\n"
++        "      dstRect.offset = { 0, 0 };\n"
++        "      dstRect.extent = { dstView->imageInfo().extent.width, dstView->imageInfo().extent.height };\n"
++        "    }\n"
++        "    if (!srcRect.extent.width || !srcRect.extent.height) {\n"
++        "      srcRect.offset = { 0, 0 };\n"
++        "      srcRect.extent = { srcView->imageInfo().extent.width, srcView->imageInfo().extent.height };\n"
++        "    }\n"
++        "    if (dstRect.extent.width < 2 || !dstRect.extent.height\n"
++        "     || !srcRect.extent.width || !srcRect.extent.height\n"
++        "     || !depthView->imageInfo().extent.width || !depthView->imageInfo().extent.height)\n"
++        "      return false;\n"
++        "\n"
++        "    if (m_gammaDirty) this->updateGammaTexture(ctx);\n"
++        "    StereoPresenterArgs args = { };\n"
++        "    args.srcOffset = srcRect.offset;\n"
++        "    args.dstOffset = dstRect.offset;\n"
++        "    args.srcExtent = srcRect.extent;\n"
++        "    args.dstExtent = dstRect.extent;\n"
++        "    args.stereo[0] = std::clamp(centerCurve, -0.45f, 0.45f);\n"
++        "    args.stereo[1] = std::clamp(baselinePx, 0.0f, 256.0f);\n"
++        "    args.stereo[2] = std::clamp(focusDepth, 0.0f, 1.0f);\n"
++        "    args.stereo[3] = std::clamp(maxDisparityPx, 0.0f, 128.0f);\n"
++        "    args.control[0] = debugDepth ? 1 : 0;\n"
++        "    args.control[1] = reverseZ ? 1 : 0;\n"
++        "    args.control[2] = flatPlaneFallback ? 1 : 0;\n"
++        "\n"
++        "    this->draw(ctx, m_fsStereo, dstView, dstRect, srcView, srcRect, depthView, &args);\n"
++        "    return true;\n"
++        "  }\n\n\n"
++        "  void DxvkSwapchainBlitter::setGammaRamp(\n")
++replace("src/dxvk/dxvk_swapchain_blitter.cpp",
++        "          VkRect2D            srcRect) {\n"
++        "    DxvkInputAssemblyState iaState;",
++        "          VkRect2D            srcRect,\n"
++        "    const Rc<DxvkImageView>&  depthView,\n"
++        "    const StereoPresenterArgs* stereoArgs) {\n"
++        "    DxvkInputAssemblyState iaState;")
++replace("src/dxvk/dxvk_swapchain_blitter.cpp",
++        "    ctx->bindResourceView(BindingIds::Image, srcView, nullptr);\n"
++        "    ctx->bindResourceView(BindingIds::Gamma, m_gammaView, nullptr);\n",
++        "    ctx->bindResourceView(BindingIds::Image, srcView, nullptr);\n"
++        "    ctx->bindResourceView(BindingIds::Gamma, m_gammaView, nullptr);\n"
++        "    if (depthView != nullptr)\n"
++        "      ctx->bindResourceView(BindingIds::Depth, depthView, nullptr);\n")
++replace("src/dxvk/dxvk_swapchain_blitter.cpp",
++        "    ctx->pushConstants(0, sizeof(args), &args);\n",
++        "    if (stereoArgs != nullptr)\n"
++        "      ctx->pushConstants(0, sizeof(*stereoArgs), stereoArgs);\n"
++        "    else\n"
++        "      ctx->pushConstants(0, sizeof(args), &args);\n")
++replace("src/dxvk/dxvk_swapchain_blitter.cpp",
++        "    const SpirvCodeBuffer fsCodeResolveAmd(dxvk_present_frag_ms_amd);\n",
++        "    const SpirvCodeBuffer fsCodeResolveAmd(dxvk_present_frag_ms_amd);\n"
++        "    const SpirvCodeBuffer fsCodeStereo(dxvk_present_frag_stereo);\n")
++replace("src/dxvk/dxvk_swapchain_blitter.cpp",
++        "    const std::array<DxvkResourceSlot, 2> fsResourceSlots = {{\n"
++        "      { BindingIds::Image, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_IMAGE_VIEW_TYPE_2D },\n"
++        "      { BindingIds::Gamma, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_IMAGE_VIEW_TYPE_1D },\n"
++        "    }};\n",
++        "    const std::array<DxvkResourceSlot, 2> fsResourceSlots = {{\n"
++        "      { BindingIds::Image, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_IMAGE_VIEW_TYPE_2D },\n"
++        "      { BindingIds::Gamma, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_IMAGE_VIEW_TYPE_1D },\n"
++        "    }};\n"
++        "    const std::array<DxvkResourceSlot, 3> fsStereoResourceSlots = {{\n"
++        "      { BindingIds::Image, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_IMAGE_VIEW_TYPE_2D },\n"
++        "      { BindingIds::Gamma, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_IMAGE_VIEW_TYPE_1D },\n"
++        "      { BindingIds::Depth, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_IMAGE_VIEW_TYPE_2D },\n"
++        "    }};\n")
++replace("src/dxvk/dxvk_swapchain_blitter.cpp",
++        "    m_fsResolve = m_device->createShader(\n"
++        "      VK_SHADER_STAGE_FRAGMENT_BIT,\n"
++        "      fsResourceSlots.size(),\n"
++        "      fsResourceSlots.data(),\n"
++        "      { 0u, 1u, 0u, sizeof(PresenterArgs) },\n"
++        "      m_device->extensions().amdShaderFragmentMask\n"
++        "        ? fsCodeResolveAmd : fsCodeResolve);\n",
++        "    m_fsResolve = m_device->createShader(\n"
++        "      VK_SHADER_STAGE_FRAGMENT_BIT,\n"
++        "      fsResourceSlots.size(),\n"
++        "      fsResourceSlots.data(),\n"
++        "      { 0u, 1u, 0u, sizeof(PresenterArgs) },\n"
++        "      m_device->extensions().amdShaderFragmentMask\n"
++        "        ? fsCodeResolveAmd : fsCodeResolve);\n\n"
++        "    m_fsStereo = m_device->createShader(\n"
++        "      VK_SHADER_STAGE_FRAGMENT_BIT,\n"
++        "      fsStereoResourceSlots.size(),\n"
++        "      fsStereoResourceSlots.data(),\n"
++        "      { 1u, 1u, 0u, sizeof(StereoPresenterArgs) },\n"
++        "      fsCodeStereo);\n")
++
++replace("src/dxvk/dxvk_swapchain_blitter.cpp",
++        '#include "dxvk_swapchain_blitter.h"\n',
++        '#include "dxvk_swapchain_blitter.h"\n#include <algorithm>\n')
++replace("src/d3d11/d3d11_swapchain.cpp",
++        '#include "d3d11_swapchain.h"\n',
++        '#include "d3d11_swapchain.h"\n#include <cstdlib>\n#include <cstring>\n')
++replace("src/d3d11/d3d11_swapchain.cpp",
++        "      m_blitter->presentImage(m_context.ptr(),\n"
++        "        m_imageViews.at(imageIndex), VkRect2D(),\n"
++        "        m_swapImageView, VkRect2D());\n",
++        "      bool stereoPresented = false;\n"
++        "      const char* stereoMode = std::getenv(\"RE2_VR_SBS\");\n"
++        "      if (stereoMode && std::strcmp(stereoMode, \"0\") != 0) {\n"
++        "        Rc<DxvkImageView> depthView = immediateContext->GetStereoDepthView();\n"
++        "        auto readFloat = [] (const char* name, float fallback) {\n"
++        "          const char* value = std::getenv(name);\n"
++        "          if (value == nullptr || *value == '\\0') return fallback;\n"
++        "          char* end = nullptr;\n"
++        "          float parsed = std::strtof(value, &end);\n"
++        "          return end != value && *end == '\\0' ? parsed : fallback;\n"
++        "        };\n"
++        "        float center = readFloat(\"RE2_VR_CENTER\", 0.32f);\n"
++        "        float baseline = readFloat(\"RE2_VR_BASELINE\", 80.0f);\n"
++        "        float focus = readFloat(\"RE2_VR_FOCUS\", 0.985f);\n"
++        "        float cap = readFloat(\"RE2_VR_MAX\", 48.0f);\n"
++        "        const char* reverse = std::getenv(\"RE2_VR_REVERSE_Z\");\n"
++        "        const char* debug = std::getenv(\"RE2_VR_DEBUG_DEPTH\");\n"
++        "        stereoPresented = m_blitter->presentStereoImage(m_context.ptr(),\n"
++        "          m_imageViews.at(imageIndex), VkRect2D(), m_swapImageView, VkRect2D(),\n"
++        "          depthView, center, baseline, focus, cap,\n"
++        "          reverse && std::strcmp(reverse, \"0\") != 0,\n"
++        "          debug && std::strcmp(debug, \"0\") != 0, false);\n"
++        "        static bool stereoLogged = false;\n"
++        "        if (stereoPresented && !stereoLogged) {\n"
++        "          stereoLogged = true;\n"
++        "          Logger::info(\"RE2 SBS depth compositor active; per-eye image is depth-reprojected\");\n"
++        "        }\n"
++        "        if (!stereoPresented) {\n"
++        "          stereoPresented = m_blitter->presentStereoImage(m_context.ptr(),\n"
++        "            m_imageViews.at(imageIndex), VkRect2D(), m_swapImageView, VkRect2D(),\n"
++        "            m_swapImageView, center, baseline, focus, cap, false, false, true);\n"
++        "          static bool flatStereoLogged = false;\n"
++        "          if (stereoPresented && !flatStereoLogged) {\n"
++        "            flatStereoLogged = true;\n"
++        "            Logger::warn(\"RE2 SBS color fallback active; flat-plane stereo while depth is unavailable\");\n"
++        "          }\n"
++        "        }\n"
++        "      }\n"
++        "      if (!stereoPresented) {\n"
++        "        static bool stereoFallbackLogged = false;\n"
++        "        if (stereoMode && std::strcmp(stereoMode, \"0\") != 0 && !stereoFallbackLogged) {\n"
++        "          stereoFallbackLogged = true;\n"
++        "          Logger::warn(\"RE2 SBS compositor unavailable; keeping the original 2D present path\");\n"
++        "        }\n"
++        "        m_blitter->presentImage(m_context.ptr(),\n"
++        "          m_imageViews.at(imageIndex), VkRect2D(), m_swapImageView, VkRect2D());\n"
++        "      }\n")
++
+ (args.output / "version.h").write_text('#define DXVK_VERSION "native-1.9.2b-re2-android"\n')
+ (args.output / "PINNED_REVISION").write_text(PIN + "\n")
+ (args.output / "PREPARE_SHA256").write_text(hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest() + "\n")
+diff --git a/runtime/src/k32_file.c b/runtime/src/k32_file.c
+index 24250bb..6cbeeec 100644
+--- a/runtime/src/k32_file.c
++++ b/runtime/src/k32_file.c
+@@ -22,6 +22,7 @@
+ 
+ char w64_gamedir[1024] = ".";
+ char w64_userdir[1024] = "./user";
++int w64_shared_game_mode;
+ static const char *VGAME = "C:\\Game";
+ static char g_cwd[1024] = "C:\\Game";
+ static pthread_mutex_t g_cwd_mu = PTHREAD_MUTEX_INITIALIZER;
+@@ -147,6 +148,145 @@ static void mkdirs_for(const char *path)
+         if (*p == '/') { *p = 0; mkdir(t, 0777); *p = '/'; }
+ }
+ 
++int w64_shared_relative_path(const char *path, char *out, size_t cap)
++{
++    if (!w64_shared_game_mode || !path || !out || cap == 0) return 0;
++    size_t root_len = strlen(w64_gamedir);
++    while (root_len > 1 && w64_gamedir[root_len - 1] == '/') root_len--;
++    size_t path_len = strlen(path);
++    if (path_len < root_len || strncmp(path, w64_gamedir, root_len) != 0
++            || (path[root_len] != 0 && path[root_len] != '/')) return 0;
++    const char *rel = path + root_len;
++    while (*rel == '/') rel++;
++    if (strlen(rel) >= cap) return 0;
++    snprintf(out, cap, "%s", rel);
++    for (char *p = out; *p; p++) if (*p == '\\') *p = '/';
++    size_t out_len = strlen(out);
++    if (out_len && out[out_len - 1] == '/') return 0;
++    for (const char *p = out; *p; ) {
++        const char *e = strchr(p, '/');
++        size_t n = e ? (size_t)(e - p) : strlen(p);
++        if (n == 0 || (n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) return 0;
++        p = e ? e + 1 : p + n;
++    }
++    return 1;
++}
++
++int w64_shared_stat_path(const char *path, struct stat *out)
++{
++    char rel[1024];
++    if (!out || !w64_shared_relative_path(path, rel, sizeof rel) || !rel[0])
++        return stat(path, out);
++    struct stat local;
++    char overlay[1400];
++    snprintf(overlay, sizeof overlay, "%s/game_overlay/%s", w64_userdir, rel);
++    if (lstat(overlay, &local) == 0) { *out = local; return 0; }
++    if (lstat(path, &local) == 0 && S_ISDIR(local.st_mode)) { *out = local; return 0; }
++    uint64_t size = 0, modified = 0;
++    int is_dir = 0;
++    if (w64_shared_game_file_stat(rel, &size, &modified, &is_dir) != 0) {
++        errno = ENOENT;
++        return -1;
++    }
++    memset(out, 0, sizeof *out);
++    out->st_mode = is_dir ? (S_IFDIR | 0555) : (S_IFREG | 0444);
++    out->st_nlink = 1;
++    out->st_size = is_dir ? 0 : (off_t)size;
++    out->st_mtime = (time_t)(modified / 1000u);
++    out->st_atime = out->st_mtime;
++    out->st_ctime = out->st_mtime;
++    return 0;
++}
++
++int w64_shared_open_path(const char *path, int flags, int mode)
++{
++    char rel[1024];
++    if (!w64_shared_relative_path(path, rel, sizeof rel) || !rel[0])
++        return open(path, flags, mode);
++    if ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND))) {
++        errno = EROFS;
++        return -1;
++    }
++    char overlay[1400];
++    snprintf(overlay, sizeof overlay, "%s/game_overlay/%s", w64_userdir, rel);
++    int local_fd = open(overlay, flags | O_CLOEXEC, mode);
++    if (local_fd >= 0) return local_fd;
++    int fd = w64_shared_game_open_fd(rel);
++    if (fd < 0) errno = ENOENT;
++    return fd;
++}
++
++int w64_shared_write_path(const char *path, char *out, size_t cap)
++{
++    char rel[1024];
++    if (!path || !out || cap == 0) return 0;
++    if (!w64_shared_relative_path(path, rel, sizeof rel) || !rel[0]) {
++        snprintf(out, cap, "%s", path);
++        return 0;
++    }
++    snprintf(out, cap, "%s/game_overlay/%s", w64_userdir, rel);
++    mkdirs_for(out);
++    return 1;
++}
++
++static int copy_shared_file_to_overlay(const char *relative, const char *destination)
++{
++    const uint64_t copy_limit = 16ull << 20;
++    int input = w64_shared_game_open_fd(relative);
++    if (input < 0) { errno = ENOENT; return -1; }
++    struct stat st;
++    if (fstat(input, &st) != 0 || st.st_size < 0 || (uint64_t)st.st_size > copy_limit) {
++        close(input);
++        errno = EFBIG;
++        return -1;
++    }
++    mkdirs_for(destination);
++    FILE *output = fopen(destination, "wb");
++    if (!output) { close(input); return -1; }
++    char buf[65536];
++    ssize_t n;
++    int ok = 1;
++    while ((n = read(input, buf, sizeof buf)) > 0) {
++        if (fwrite(buf, 1, (size_t)n, output) != (size_t)n) { ok = 0; break; }
++    }
++    if (n < 0) ok = 0;
++    if (fclose(output) != 0) ok = 0;
++    close(input);
++    if (!ok) { unlink(destination); errno = EIO; return -1; }
++    return 0;
++}
++
++FILE *w64_fopen_host(const char *path, const char *mode)
++{
++    char rel[1024];
++    if (!mode || !w64_shared_relative_path(path, rel, sizeof rel) || !rel[0])
++        return fopen(path, mode ? mode : "rb");
++    int writes = strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+');
++    if (!writes) {
++        char overlay[1400];
++        snprintf(overlay, sizeof overlay, "%s/game_overlay/%s", w64_userdir, rel);
++        int overlay_fd = open(overlay, O_RDONLY | O_CLOEXEC);
++        if (overlay_fd >= 0) {
++            FILE *f = fdopen(overlay_fd, mode);
++            if (!f) close(overlay_fd);
++            return f;
++        }
++        int fd = w64_shared_game_open_fd(rel);
++        if (fd < 0) { errno = ENOENT; return NULL; }
++        FILE *f = fdopen(fd, mode);
++        if (!f) close(fd);
++        return f;
++    }
++    char overlay[1400];
++    snprintf(overlay, sizeof overlay, "%s/game_overlay/%s", w64_userdir, rel);
++    struct stat st;
++    int have_overlay = stat(overlay, &st) == 0;
++    if (!have_overlay && (strchr(mode, 'a') || strchr(mode, '+'))
++            && copy_shared_file_to_overlay(rel, overlay) != 0) return NULL;
++    mkdirs_for(overlay);
++    return fopen(overlay, mode);
++}
++
+ static uint32_t errno_to_win(int e)
+ {
+     switch (e) {
+@@ -250,7 +390,9 @@ static uint64_t open_file(const char *path, uint32_t access, uint32_t disp, uint
+         return w64_handle_new(H_FILE, o);
+     }
+     struct stat st;
+-    int exists = stat(path, &st) == 0;
++    char shared_rel[1024];
++    int is_shared = w64_shared_relative_path(path, shared_rel, sizeof shared_rel) && shared_rel[0];
++    int exists = w64_shared_stat_path(path, &st) == 0;
+     if (exists && S_ISDIR(st.st_mode)) {
+         if (!(flags & 0x02000000)) { w64_set_last_error(ERROR_ACCESS_DENIED); return INVALID_HANDLE; }   /* BACKUP_SEMANTICS */
+         int fd = open(path, O_RDONLY | O_DIRECTORY);
+@@ -261,7 +403,23 @@ static uint64_t open_file(const char *path, uint32_t access, uint32_t disp, uint
+     int wr = (access & 0x40000000) || (access & 0x10000000) || (access & 0x2) || (access & 0x4);
+     int rd = (access & 0x80000000) || (access & 0x10000000) || (access & 0x1) || !wr;
+     char ov_buf[1400];
+-    if (wr && w64_userdir[0] && w64_gamedir[0]) {
++    int shared_truncate_existing = 0;
++    if (wr && is_shared && w64_userdir[0]) {
++        if (exists && disp == 1) { w64_set_last_error(ERROR_FILE_EXISTS); return INVALID_HANDLE; }
++        snprintf(ov_buf, sizeof ov_buf, "%s/game_overlay/%s", w64_userdir, shared_rel);
++        struct stat ovst;
++        int overlay_exists = stat(ov_buf, &ovst) == 0;
++        if (exists && !overlay_exists && disp != 2 && disp != 5) {
++            if (copy_shared_file_to_overlay(shared_rel, ov_buf) != 0) {
++                w64_set_last_error(errno_to_win(errno));
++                return INVALID_HANDLE;
++            }
++            overlay_exists = 1;
++        }
++        shared_truncate_existing = exists && disp == 5;
++        path = ov_buf;
++        exists = overlay_exists || shared_truncate_existing;
++    } else if (wr && w64_userdir[0] && w64_gamedir[0]) {
+         size_t gl = strlen(w64_gamedir);
+         if (!strncmp(path, w64_gamedir, gl) && path[gl] == '/') {
+             snprintf(ov_buf, sizeof ov_buf, "%s/game_overlay%s", w64_userdir, path + gl);
+@@ -269,7 +427,7 @@ static uint64_t open_file(const char *path, uint32_t access, uint32_t disp, uint
+             /* Copy-on-write if opening an existing read-only game file for in-place modification */
+             struct stat ovst;
+             if (exists && stat(ov_buf, &ovst) != 0 && disp != 2 && disp != 5) {
+-                FILE *src = fopen(path, "rb");
++                FILE *src = w64_fopen_host(path, "rb");
+                 FILE *dst = src ? fopen(ov_buf, "wb") : NULL;
+                 if (src && dst) {
+                     char cbuf[8192]; size_t cn;
+@@ -283,7 +441,8 @@ static uint64_t open_file(const char *path, uint32_t access, uint32_t disp, uint
+         }
+     }
+     int of = (rd && wr) ? O_RDWR : wr ? O_WRONLY : O_RDONLY;
+-    switch (disp) {
++    uint32_t open_disp = shared_truncate_existing ? 2 : disp;
++    switch (open_disp) {
+     case 1: if (exists) { w64_set_last_error(ERROR_FILE_EXISTS); return INVALID_HANDLE; } of |= O_CREAT | O_EXCL; break;
+     case 2: of |= O_CREAT | O_TRUNC; break;
+     case 3: if (!exists) { w64_set_last_error(ERROR_FILE_NOT_FOUND); return INVALID_HANDLE; } break;
+@@ -291,8 +450,8 @@ static uint64_t open_file(const char *path, uint32_t access, uint32_t disp, uint
+     case 5: if (!exists) { w64_set_last_error(ERROR_FILE_NOT_FOUND); return INVALID_HANDLE; } of |= O_TRUNC; break;
+     }
+     if (of & O_CREAT) mkdirs_for(path);
+-    int fd = open(path, of | O_CLOEXEC, 0666);
+-    if (fd < 0 && (of & O_ACCMODE) == O_RDWR && errno == EACCES) fd = open(path, (of & ~O_ACCMODE) | O_RDONLY | O_CLOEXEC, 0666);
++    int fd = w64_shared_open_path(path, of | O_CLOEXEC, 0666);
++    if (fd < 0 && (of & O_ACCMODE) == O_RDWR && errno == EACCES) fd = w64_shared_open_path(path, (of & ~O_ACCMODE) | O_RDONLY | O_CLOEXEC, 0666);
+     if (fd < 0) { w64_set_last_error(errno_to_win(errno)); return INVALID_HANDLE; }
+     fobj_t *o = calloc(1, sizeof *o); o->fd = fd; snprintf(o->path, sizeof o->path, "%s", path);
+     w64_set_last_error(exists && (disp == 2 || disp == 4) ? ERROR_ALREADY_EXISTS : 0);
+@@ -485,24 +644,30 @@ static void SetFileInformationByHandle_(CPU *c)
+     uint32_t cls = AU(1);
+     uint8_t *b = AP(2);
+     if (cls == 4 || cls == 21) {         /* FileDispositionInfo(Ex): delete */
++        char rel[1024];
++        if ((b[0] & 1) && w64_shared_relative_path(o->path, rel, sizeof rel)) {
++            w64_set_last_error(ERROR_ACCESS_DENIED); RET(0);
++        }
+         if (b[0] & 1) { if (o->is_dir) rmdir(o->path); else unlink(o->path); }
+         RET(1);
+     }
+     if (cls == 3 || cls == 22) {         /* FileRenameInfo(Ex) */
+         uint32_t len; memcpy(&len, b + 16, 4);
+         char *u = w16_to_utf8((const uint16_t *)(b + 20), (int)(len / 2));
+-        char np[1024];
++        char np[1024], target[1400], rel[1024];
+         w64_host_path(u, np, sizeof np);
+         free(u);
+-        if (rename(o->path, np)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+-        snprintf(o->path, sizeof o->path, "%s", np);
++        if (w64_shared_relative_path(o->path, rel, sizeof rel)) { w64_set_last_error(ERROR_ACCESS_DENIED); RET(0); }
++        w64_shared_write_path(np, target, sizeof target);
++        if (rename(o->path, target)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
++        snprintf(o->path, sizeof o->path, "%s", target);
+         RET(1);
+     }
+     RET(1);
+ }
+ 
+ /* ------------------------------------------------------------------ mappings */
+-typedef struct { int fd; uint64_t size; uint32_t prot; } mapobj_t;
++typedef struct { int fd; uint64_t size; uint32_t prot; int shared_readonly; } mapobj_t;
+ typedef struct { uintptr_t addr; uint64_t len; } view_t;
+ static view_t *g_views; static int g_nview, g_capview;
+ static pthread_mutex_t g_view_mu = PTHREAD_MUTEX_INITIALIZER;
+@@ -513,7 +678,9 @@ static void CreateFileMappingW_(CPU *c)
+     m->fd = o ? o->fd : -1;
+     m->size = ((uint64_t)AU(3) << 32) | AU(4);
+     m->prot = AU(2);
+-    if (m->fd >= 0 && m->size) {
++    char rel[1024];
++    m->shared_readonly = o && w64_shared_relative_path(o->path, rel, sizeof rel);
++    if (m->fd >= 0 && m->size && !m->shared_readonly) {
+         struct stat st;
+         if (!fstat(m->fd, &st) && (uint64_t)st.st_size < m->size && (m->prot & 0x04)) if (ftruncate(m->fd, (off_t)m->size)) {}
+     }
+@@ -529,7 +696,9 @@ static void MapViewOfFile_(CPU *c)
+         else n = m->size;
+     }
+     int prot = PROT_READ | ((AU(1) & 2) ? PROT_WRITE : 0);
+-    void *p = m->fd >= 0 ? mmap(NULL, n, prot, (AU(1) & 1) ? MAP_PRIVATE : MAP_SHARED, m->fd, (off_t)off)
++    void *p = m->fd >= 0 ? mmap(NULL, n, prot,
++                                ((AU(1) & 1) || (m->shared_readonly && (prot & PROT_WRITE))) ? MAP_PRIVATE : MAP_SHARED,
++                                m->fd, (off_t)off)
+                          : mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+     if (p == MAP_FAILED) RET(0);
+     pthread_mutex_lock(&g_view_mu);
+@@ -554,7 +723,7 @@ static void FlushViewOfFile_(CPU *c) { RET(1); }
+ static int fill_attr_data(const char *p, uint8_t *b)
+ {
+     struct stat st;
+-    if (stat(p, &st)) return 0;
++    if (w64_shared_stat_path(p, &st)) return 0;
+     uint32_t a = attrs_of(&st, p);
+     uint64_t t;
+     memcpy(b, &a, 4);
+@@ -570,14 +739,14 @@ static void GetFileAttributesW_(CPU *c)
+ {
+     char p[1024]; struct stat st;
+     host_path_w(AW(0), p, sizeof p);
+-    if (stat(p, &st)) { w64_set_last_error(errno_to_win(errno)); RET(0xFFFFFFFFu); }
++    if (w64_shared_stat_path(p, &st)) { w64_set_last_error(errno_to_win(errno)); RET(0xFFFFFFFFu); }
+     RET(attrs_of(&st, p));
+ }
+ static void GetFileAttributesA_(CPU *c)
+ {
+     char p[1024]; struct stat st;
+     w64_host_path(AS(0), p, sizeof p);
+-    if (stat(p, &st)) { w64_set_last_error(errno_to_win(errno)); RET(0xFFFFFFFFu); }
++    if (w64_shared_stat_path(p, &st)) { w64_set_last_error(errno_to_win(errno)); RET(0xFFFFFFFFu); }
+     RET(attrs_of(&st, p));
+ }
+ static void GetFileAttributesExW_(CPU *c)
+@@ -593,15 +762,19 @@ static void CreateDirectoryW_(CPU *c)
+     host_path_w(AW(0), p, sizeof p);
+     struct stat st;
+     /* first: on a read-only mount (the game folder on Android) mkdir says EACCES even when it exists */
+-    if (stat(p, &st) == 0) { w64_set_last_error(ERROR_ALREADY_EXISTS); RET(0); }
+-    mkdirs_for(p);
+-    if (mkdir(p, 0777)) { w64_set_last_error(errno == EEXIST ? ERROR_ALREADY_EXISTS : errno_to_win(errno)); RET(0); }
++    if (w64_shared_stat_path(p, &st) == 0) { w64_set_last_error(ERROR_ALREADY_EXISTS); RET(0); }
++    char target[1400];
++    w64_shared_write_path(p, target, sizeof target);
++    mkdirs_for(target);
++    if (mkdir(target, 0777)) { w64_set_last_error(errno == EEXIST ? ERROR_ALREADY_EXISTS : errno_to_win(errno)); RET(0); }
+     RET(1);
+ }
+ static void RemoveDirectoryW_(CPU *c)
+ {
+     char p[1024];
+     host_path_w(AW(0), p, sizeof p);
++    char rel[1024];
++    if (w64_shared_relative_path(p, rel, sizeof rel)) { w64_set_last_error(ERROR_ACCESS_DENIED); RET(0); }
+     if (rmdir(p)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+     RET(1);
+ }
+@@ -609,6 +782,8 @@ static void DeleteFileW_(CPU *c)
+ {
+     char p[1024];
+     host_path_w(AW(0), p, sizeof p);
++    char rel[1024];
++    if (w64_shared_relative_path(p, rel, sizeof rel)) { w64_set_last_error(ERROR_ACCESS_DENIED); RET(0); }
+     if (unlink(p)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+     RET(1);
+ }
+@@ -616,6 +791,8 @@ static void DeleteFileA_(CPU *c)
+ {
+     char p[1024];
+     w64_host_path(AS(0), p, sizeof p);
++    char rel[1024];
++    if (w64_shared_relative_path(p, rel, sizeof rel)) { w64_set_last_error(ERROR_ACCESS_DENIED); RET(0); }
+     if (unlink(p)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+     RET(1);
+ }
+@@ -624,8 +801,11 @@ static void MoveFileExW_(CPU *c)
+     char a[1024], b[1024];
+     host_path_w(AW(0), a, sizeof a);
+     host_path_w(AW(1), b, sizeof b);
+-    if (!(AU(2) & 1) && access(b, F_OK) == 0) { w64_set_last_error(ERROR_ALREADY_EXISTS); RET(0); }
+-    if (rename(a, b)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
++    char rel[1024], target[1400];
++    if (w64_shared_relative_path(a, rel, sizeof rel)) { w64_set_last_error(ERROR_ACCESS_DENIED); RET(0); }
++    w64_shared_write_path(b, target, sizeof target);
++    if (!(AU(2) & 1) && access(target, F_OK) == 0) { w64_set_last_error(ERROR_ALREADY_EXISTS); RET(0); }
++    if (rename(a, target)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+     RET(1);
+ }
+ static void CopyFileExW_(CPU *c)
+@@ -633,10 +813,12 @@ static void CopyFileExW_(CPU *c)
+     char a[1024], b[1024];
+     host_path_w(AW(0), a, sizeof a);
+     host_path_w(AW(1), b, sizeof b);
+-    int in = open(a, O_RDONLY);
++    char target[1400];
++    w64_shared_write_path(b, target, sizeof target);
++    int in = w64_shared_open_path(a, O_RDONLY, 0);
+     if (in < 0) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+-    if ((AU(5) & 1) && access(b, F_OK) == 0) { close(in); w64_set_last_error(ERROR_FILE_EXISTS); RET(0); }
+-    int out = open(b, O_WRONLY | O_CREAT | O_TRUNC, 0666);
++    if ((AU(5) & 1) && access(target, F_OK) == 0) { close(in); w64_set_last_error(ERROR_FILE_EXISTS); RET(0); }
++    int out = open(target, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+     if (out < 0) { close(in); w64_set_last_error(errno_to_win(errno)); RET(0); }
+     char buf[65536]; ssize_t n;
+     while ((n = read(in, buf, sizeof buf)) > 0) if (write(out, buf, (size_t)n) != n) break;
+@@ -760,7 +942,7 @@ static void NtQueryDirectoryFile_(CPU *c)
+         char full[2048];
+         snprintf(full, sizeof full, "%s/%s", o->path, de->d_name);
+         struct stat st;
+-        if (stat(full, &st)) memset(&st, 0, sizeof st);
++        if (w64_shared_stat_path(full, &st)) memset(&st, 0, sizeof st);
+         uint64_t e = buf + off;
+         memset((void *)(uintptr_t)e, 0, name_off);
+         if (cls == 12) { wr32(e + 8, nl); }
+@@ -1009,10 +1191,12 @@ static void CopyFileW_(CPU *c)
+     char a[1024], b[1024];
+     host_path_w(AW(0), a, sizeof a);
+     host_path_w(AW(1), b, sizeof b);
+-    int in = open(a, O_RDONLY);
++    char target[1400];
++    w64_shared_write_path(b, target, sizeof target);
++    int in = w64_shared_open_path(a, O_RDONLY, 0);
+     if (in < 0) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+-    if (AU(2) && access(b, F_OK) == 0) { close(in); w64_set_last_error(ERROR_FILE_EXISTS); RET(0); }
+-    int out = open(b, O_WRONLY | O_CREAT | O_TRUNC, 0666);
++    if (AU(2) && access(target, F_OK) == 0) { close(in); w64_set_last_error(ERROR_FILE_EXISTS); RET(0); }
++    int out = open(target, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+     if (out < 0) { close(in); w64_set_last_error(errno_to_win(errno)); RET(0); }
+     char buf[65536]; ssize_t n;
+     while ((n = read(in, buf, sizeof buf)) > 0) if (write(out, buf, (size_t)n) != n) break;
+@@ -1022,11 +1206,50 @@ static void CopyFileW_(CPU *c)
+ /* ReplaceFileW(replaced, replacement, backup, flags, ...): rename replacement over replaced */
+ static void ReplaceFileW_(CPU *c)
+ {
+-    char a[1024], b[1024];
++    char a[1024], b[1024], backup[1024];
+     host_path_w(AW(0), a, sizeof a);
+     host_path_w(AW(1), b, sizeof b);
+-    if (A(2)) { char k[1024]; host_path_w(AW(2), k, sizeof k); rename(a, k); }
+-    if (rename(b, a)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
++    char a_rel[1024], b_rel[1024], backup_rel[1024];
++    char a_overlay[1400], b_overlay[1400], backup_overlay[1400];
++    int a_shared = w64_shared_relative_path(a, a_rel, sizeof a_rel) && a_rel[0];
++    int b_shared = w64_shared_relative_path(b, b_rel, sizeof b_rel) && b_rel[0];
++    int backup_shared = 0;
++
++    if (A(2)) {
++        host_path_w(AW(2), backup, sizeof backup);
++        backup_shared = w64_shared_relative_path(backup, backup_rel, sizeof backup_rel)
++                && backup_rel[0];
++        if (backup_shared) {
++            w64_shared_write_path(backup, backup_overlay, sizeof backup_overlay);
++            snprintf(backup, sizeof backup, "%s", backup_overlay);
++        }
++    }
++
++    if (a_shared) w64_shared_write_path(a, a_overlay, sizeof a_overlay);
++    if (b_shared) {
++        w64_shared_write_path(b, b_overlay, sizeof b_overlay);
++        /* A provider file cannot be renamed. Stage a bounded private copy first. */
++        if (copy_shared_file_to_overlay(b_rel, b_overlay) != 0) {
++            w64_set_last_error(errno_to_win(errno)); RET(0);
++        }
++        snprintf(b, sizeof b, "%s", b_overlay);
++    }
++
++    if (A(2)) {
++        struct stat st;
++        const char *old_path = a_shared ? a_overlay : a;
++        if (a_shared && stat(a_overlay, &st) != 0) {
++            /* Preserve the original only in the clone's requested backup location. */
++            if (copy_shared_file_to_overlay(a_rel, backup) != 0) {
++                w64_set_last_error(errno_to_win(errno)); RET(0);
++            }
++        } else if (rename(old_path, backup) != 0) {
++            w64_set_last_error(errno_to_win(errno)); RET(0);
++        }
++    }
++
++    const char *target = a_shared ? a_overlay : a;
++    if (rename(b, target)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+     RET(1);
+ }
+ static void SetFileAttributesW_(CPU *c) { RET(1); }
+diff --git a/runtime/src/modules.c b/runtime/src/modules.c
+index fee8cfa..95505cf 100644
+--- a/runtime/src/modules.c
++++ b/runtime/src/modules.c
+@@ -65,7 +65,7 @@ static int map_module(w64_module_t *m, const char *gamedir)
+ {
+     char path[1400];
+     snprintf(path, sizeof path, "%s/%s", gamedir, m->spec->file);
+-    int fd = open(path, O_RDONLY);
++    int fd = w64_shared_open_path(path, O_RDONLY, 0);
+     if (fd < 0) { w64_log("[mod] cannot open %s: %s", path, strerror(errno)); return -1; }
+     struct stat st;
+     fstat(fd, &st);
+diff --git a/runtime/src/ucrt.c b/runtime/src/ucrt.c
+index 952c57e..7f7457b 100644
+--- a/runtime/src/ucrt.c
++++ b/runtime/src/ucrt.c
+@@ -308,7 +308,11 @@ static void ucrt_wmkdir_(CPU *c)
+ {
+     char *u = w16_to_utf8(AW(0), -1), p[1024];
+     w64_host_path(u, p, sizeof p); free(u);
+-    int r = mkdir(p, 0777);
++    struct stat st;
++    if (w64_shared_stat_path(p, &st) == 0) RET((uint32_t)-1);
++    char target[1400];
++    w64_shared_write_path(p, target, sizeof target);
++    int r = mkdir(target, 0777);
+     RET((uint32_t)(r == 0 || errno == EEXIST ? 0 : -1));
+ }
+ static void ucrt_wstat64i32_(CPU *c)
+@@ -316,7 +320,7 @@ static void ucrt_wstat64i32_(CPU *c)
+     char *u = w16_to_utf8(AW(0), -1), p[1024];
+     w64_host_path(u, p, sizeof p); free(u);
+     struct stat st;
+-    if (stat(p, &st) != 0) RET((uint32_t)-1);
++    if (w64_shared_stat_path(p, &st) != 0) RET((uint32_t)-1);
+     uint8_t *b = AP(1);
+     if (b) {
+         memset(b, 0, 48);
+@@ -359,11 +363,13 @@ static void ucrt_wutime64_(CPU *c)
+ {
+     char *u = w16_to_utf8(AW(0), -1), p[1024];
+     w64_host_path(u, p, sizeof p); free(u);
+-    if (!A(1)) { RET((uint32_t)utime(p, NULL)); }
++    char target[1400];
++    w64_shared_write_path(p, target, sizeof target);
++    if (!A(1)) { RET((uint32_t)utime(target, NULL)); }
+     struct utimbuf ub;
+     ub.actime = (time_t)(int64_t)rd64(A(1));
+     ub.modtime = (time_t)(int64_t)rd64(A(1) + 8);
+-    RET((uint32_t)utime(p, &ub));
++    RET((uint32_t)utime(target, &ub));
+ }
+ 
+ /* ---- UCRT runtime / startup ---- */
+@@ -435,7 +441,7 @@ static void ucrt_fopen_s_(CPU *c)
+     char hm[16]; int j = 0;
+     for (int i = 0; mode[i] && j < 14; i++) if (mode[i] != 't' && mode[i] != 'S' && mode[i] != 'R') hm[j++] = mode[i];
+     hm[j] = 0;
+-    FILE *f = fopen(p, hm[0] ? hm : "rb");
++    FILE *f = w64_fopen_host(p, hm[0] ? hm : "rb");
+     wr64(out, (uint64_t)(uintptr_t)f);
+     RET(f ? 0 : (uint32_t)errno);
+ }
+diff --git a/runtime/src/ue5_compat.c b/runtime/src/ue5_compat.c
+index 99647e4..d549c94 100644
+--- a/runtime/src/ue5_compat.c
++++ b/runtime/src/ue5_compat.c
+@@ -1336,7 +1336,7 @@ static void msvcp_fiopen_a_(CPU *c)
+     const char *m = (mode & 2) ? ((mode & 1) ? "r+b" : "wb") : "rb";
+     char host[1400];
+     w64_host_path(p, host, sizeof host);
+-    FILE *fp = fopen(host, m);
++    FILE *fp = w64_fopen_host(host, m);
+     RET((uint64_t)(uintptr_t)fp);
+ }
+ static void msvcp_fiopen_w_(CPU *c)
+@@ -1347,7 +1347,7 @@ static void msvcp_fiopen_w_(CPU *c)
+     const char *m = (mode & 2) ? ((mode & 1) ? "r+b" : "wb") : "rb";
+     w64_host_path(p ? p : "", host, sizeof host);
+     free(p);
+-    FILE *fp = fopen(host, m);
++    FILE *fp = w64_fopen_host(host, m);
+     RET((uint64_t)(uintptr_t)fp);
+ }
+ 
+@@ -1665,7 +1665,7 @@ static void u_fopen_(CPU *c)
+     char hm[16]; int j = 0;
+     for (int i = 0; mode[i] && j < 14; i++) if (mode[i] != 't' && mode[i] != 'S' && mode[i] != 'R') hm[j++] = mode[i];
+     hm[j] = 0;
+-    RET((uint64_t)(uintptr_t)fopen(p, hm[0] ? hm : "rb"));
++    RET((uint64_t)(uintptr_t)w64_fopen_host(p, hm[0] ? hm : "rb"));
+ }
+ static void u_wfopen_(CPU *c)
+ {
+@@ -1675,7 +1675,7 @@ static void u_wfopen_(CPU *c)
+     char hm[16]; int j = 0;
+     for (int i = 0; mode[i] && j < 14; i++) if (mode[i] != 't' && mode[i] != 'S' && mode[i] != 'R') hm[j++] = mode[i];
+     hm[j] = 0;
+-    FILE *f = fopen(p, hm[0] ? hm : "rb");
++    FILE *f = w64_fopen_host(p, hm[0] ? hm : "rb");
+     free(fn); free(mode);
+     RET((uint64_t)(uintptr_t)f);
+ }
+@@ -1696,7 +1696,11 @@ static void u_open_(CPU *c)
+     if (wfl & 0x100) fl |= O_CREAT;
+     if (wfl & 0x200) fl |= O_TRUNC;
+     if (wfl & 0x008) fl |= O_APPEND;
+-    RET((uint32_t)open(p, fl, 0666));
++    char target[1400];
++    w64_shared_write_path(p, target, sizeof target);
++    int fd = (fl & O_ACCMODE) == O_RDONLY && !(fl & (O_CREAT | O_TRUNC | O_APPEND))
++            ? w64_shared_open_path(p, fl, 0666) : open(target, fl | O_CLOEXEC, 0666);
++    RET((uint32_t)fd);
+ }
+ static void u_close_(CPU *c) { RET((uint32_t)close(AI(0))); }
+ static void u_read_(CPU *c) { RET((uint32_t)read(AI(0), AP(1), AU(2))); }
+@@ -1719,13 +1723,18 @@ static void u_unlink_(CPU *c)
+ {
+     if (!A(0)) RET((uint32_t)-1);
+     char p[1024]; w64_host_path(AS(0), p, sizeof p);
++    char rel[1024];
++    if (w64_shared_relative_path(p, rel, sizeof rel)) { errno = EROFS; RET((uint32_t)-1); }
+     RET((uint32_t)unlink(p));
+ }
+ static void u_rename_(CPU *c)
+ {
+     char p1[1024], p2[1024];
+     w64_host_path(AS(0), p1, sizeof p1); w64_host_path(AS(1), p2, sizeof p2);
+-    RET((uint32_t)rename(p1, p2));
++    char rel[1024], target[1400];
++    if (w64_shared_relative_path(p1, rel, sizeof rel)) { errno = EROFS; RET((uint32_t)-1); }
++    w64_shared_write_path(p2, target, sizeof target);
++    RET((uint32_t)rename(p1, target));
+ }
+ static void fill_stat64(uint8_t *b, const struct stat *st)
+ {
+@@ -1741,7 +1750,7 @@ static void u_stat64_(CPU *c)
+ {
+     char p[1024]; w64_host_path(AS(0), p, sizeof p);
+     struct stat st;
+-    if (stat(p, &st)) RET((uint32_t)-1);
++    if (w64_shared_stat_path(p, &st)) RET((uint32_t)-1);
+     if (A(1)) fill_stat64(AP(1), &st);
+     RET(0);
+ }
+@@ -1900,7 +1909,7 @@ static void ini_resolve_path(const char *win_file, char *out, size_t cap, int fo
+ 
+ static char *ini_load_utf8(const char *path, size_t *out_len)
+ {
+-    FILE *f = fopen(path, "rb");
++    FILE *f = w64_fopen_host(path, "rb");
+     if (!f) return NULL;
+     fseek(f, 0, SEEK_END);
+     long sz = ftell(f);
+@@ -2195,7 +2204,7 @@ static void k32_WritePrivateProfileStringW_(CPU *c)
+         if (!sec_seen) opos += (size_t)snprintf(out + opos, out_cap - opos, "[%s]\r\n", sec8);
+         opos += (size_t)snprintf(out + opos, out_cap - opos, "%s=%s\r\n", key8, val8);
+     }
+-    FILE *wf = fopen(wpath, "wb");
++    FILE *wf = w64_fopen_host(wpath, "wb");
+     int ok = 0;
+     if (wf) {
+         ok = (fwrite(out, 1, opos, wf) == opos);
+@@ -2210,7 +2219,10 @@ static void k32_MoveFileExA_(CPU *c)
+ {
+     char p1[1024], p2[1024];
+     w64_host_path(AS(0), p1, sizeof p1); w64_host_path(AS(1), p2, sizeof p2);
+-    RET(rename(p1, p2) == 0 ? 1 : 0);
++    char rel[1024], target[1400];
++    if (w64_shared_relative_path(p1, rel, sizeof rel)) RET(0);
++    w64_shared_write_path(p2, target, sizeof target);
++    RET(rename(p1, target) == 0 ? 1 : 0);
+ }
+ static void k32_GetTempFileNameA_(CPU *c)
+ {
+@@ -2255,7 +2267,7 @@ static void shlwapi_PathFileExistsW_(CPU *c)
+     char *u = w16_to_utf8(AW(0), -1);
+     char p[1024]; w64_host_path(u, p, sizeof p); free(u);
+     struct stat st;
+-    RET(stat(p, &st) == 0 ? 1 : 0);
++    RET(w64_shared_stat_path(p, &st) == 0 ? 1 : 0);
+ }
+ static void dbghelp_ImageNtHeader_(CPU *c)
+ {
+diff --git a/runtime/src/w64.h b/runtime/src/w64.h
+index 94b1fa1..e839c1b 100644
+--- a/runtime/src/w64.h
++++ b/runtime/src/w64.h
+@@ -17,6 +17,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/stat.h>
+ 
+ typedef void (*w64_fn)(CPU *c);
+ 
+@@ -128,6 +129,15 @@ uint16_t *utf8_to_w16_dup(const char *s);
+ extern char w64_gamedir[1024];       /* host directory holding resources.gpak */
+ extern char w64_userdir[1024];       /* host directory for saves/config (C:\ maps here) */
+ void w64_host_path(const char *win, char *out, size_t cap);   /* Windows path -> host path */
++extern int w64_shared_game_mode;     /* game files are brokered by the original app */
++int w64_shared_game_open_fd(const char *relative_path);       /* Android ContentProvider PFD */
++int w64_shared_game_file_stat(const char *relative_path, uint64_t *size_out,
++                              uint64_t *mtime_ms_out, int *is_dir_out);
++int w64_shared_relative_path(const char *host_path, char *out, size_t cap);
++int w64_shared_open_path(const char *host_path, int flags, int mode);
++int w64_shared_stat_path(const char *host_path, struct stat *out);
++int w64_shared_write_path(const char *host_path, char *out, size_t cap);
++FILE *w64_fopen_host(const char *host_path, const char *mode);
+ 
+ /* ---- handles ---- */
+ enum { H_FREE, H_FILE, H_EVENT, H_MUTEX, H_SEM, H_THREAD, H_FIND, H_MAPPING, H_HEAP, H_MODULE, H_OTHER };
+diff --git a/android/app/src/broker/AndroidManifest.xml b/android/app/src/broker/AndroidManifest.xml
+new file mode 100644
+index 0000000..05bfc43
+--- /dev/null
++++ b/android/app/src/broker/AndroidManifest.xml
+@@ -0,0 +1,17 @@
++<?xml version="1.0" encoding="utf-8"?>
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
++    <permission
++        android:name="ch.plum.re2recomp.permission.READ_GAME_DATA"
++        android:protectionLevel="signature" />
++    <queries>
++        <package android:name="ch.plum.re2recomp.sharedclone" />
++    </queries>
++    <application>
++        <provider
++            android:name=".SharedGameProvider"
++            android:authorities="ch.plum.re2recomp.gamedata"
++            android:exported="true"
++            android:grantUriPermissions="false"
++            android:permission="ch.plum.re2recomp.permission.READ_GAME_DATA" />
++    </application>
++</manifest>
+diff --git a/android/app/src/broker/res/values-de/strings.xml b/android/app/src/broker/res/values-de/strings.xml
+new file mode 100644
+index 0000000..0caaeaa
+--- /dev/null
++++ b/android/app/src/broker/res/values-de/strings.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="app_name">Resident Evil 2 Datenfreigabe</string>
++</resources>
+diff --git a/android/app/src/broker/res/values/strings.xml b/android/app/src/broker/res/values/strings.xml
+new file mode 100644
+index 0000000..2b09066
+--- /dev/null
++++ b/android/app/src/broker/res/values/strings.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="app_name">Resident Evil 2 Data Broker</string>
++</resources>
+diff --git a/android/app/src/clone/AndroidManifest.xml b/android/app/src/clone/AndroidManifest.xml
+new file mode 100644
+index 0000000..6de16ab
+--- /dev/null
++++ b/android/app/src/clone/AndroidManifest.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
++    <uses-permission android:name="ch.plum.re2recomp.permission.READ_GAME_DATA" />
++    <queries>
++        <provider android:authorities="ch.plum.re2recomp.gamedata" />
++    </queries>
++</manifest>
+diff --git a/android/app/src/main/java/ch/plum/re2recomp/SharedGameClient.java b/android/app/src/main/java/ch/plum/re2recomp/SharedGameClient.java
+new file mode 100644
+index 0000000..6567465
+--- /dev/null
++++ b/android/app/src/main/java/ch/plum/re2recomp/SharedGameClient.java
+@@ -0,0 +1,199 @@
++package ch.plum.re2recomp;
++
++import android.content.ContentResolver;
++import android.content.Context;
++import android.database.Cursor;
++import android.net.Uri;
++import android.os.ParcelFileDescriptor;
++import android.util.Log;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++
++/** Client for the original app's opt-in, read-only game-data provider. */
++final class SharedGameClient {
++    private static final String TAG = "RE2SharedGame";
++    private static final Uri BASE_URI = Uri.parse("content://" + SharedGameProvider.AUTHORITY);
++    private static final int MAX_INDEX_ENTRIES = 200_000;
++    private static final int MAX_INDEX_DEPTH = 64;
++    private static volatile Context appContext;
++
++    private SharedGameClient() { }
++
++    static void initialize(Context context) {
++        appContext = context.getApplicationContext();
++    }
++
++    static File indexDir(Context context) {
++        return new File(context.getCacheDir(), "re2_shared_game_index");
++    }
++
++    static void invalidateIndex(Context context) {
++        File cache = context.getCacheDir();
++        deleteTree(indexDir(context));
++        new File(cache, "re2_shared_game_index.ready").delete();
++        deleteTree(new File(cache, "re2_shared_game_index.tmp"));
++    }
++
++    static boolean providerAvailable(Context context) {
++        return providerState(context) != null;
++    }
++
++    static boolean hasRequiredGameData(Context context) {
++        int[] state = providerState(context);
++        return state != null && state[0] == 1 && state[1] == 1;
++    }
++
++    static boolean providerInstalled(Context context) {
++        try {
++            return context.getPackageManager().resolveContentProvider(SharedGameProvider.AUTHORITY, 0) != null;
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    /** Returns [sharing enabled, required game files present], or null if the broker is unavailable. */
++    static int[] providerState(Context context) {
++        try (Cursor c = queryStatus(context)) {
++            if (c == null || !c.moveToFirst()) return null;
++            return new int[] {
++                    c.getInt(c.getColumnIndexOrThrow("enabled")),
++                    c.getInt(c.getColumnIndexOrThrow("ready"))
++            };
++        } catch (Exception e) {
++            Log.i(TAG, "Original-app provider unavailable: " + e.getClass().getSimpleName());
++            return null;
++        }
++    }
++
++    static boolean isIndexReady(Context context) {
++        File dir = indexDir(context);
++        File marker = new File(context.getCacheDir(), "re2_shared_game_index.ready");
++        return marker.isFile() && GameImporter.installed(dir);
++    }
++
++    /** Builds only a zero-byte directory/name index. Game bytes stay in the original app. */
++    static boolean buildIndex(Context context) {
++        File cache = context.getCacheDir();
++        File staged = new File(cache, "re2_shared_game_index.tmp");
++        File ready = new File(cache, "re2_shared_game_index.ready");
++        File destination = indexDir(context);
++        deleteTree(staged);
++        if (!staged.mkdirs()) return false;
++        int[] entries = { 0 };
++        try {
++            if (!materializeDirectory(context, "", staged, 0, entries)) {
++                deleteTree(staged);
++                return false;
++            }
++            if (!GameImporter.installed(staged)) {
++                deleteTree(staged);
++                return false;
++            }
++            ready.delete();
++            deleteTree(destination);
++            if (!staged.renameTo(destination)) {
++                deleteTree(staged);
++                return false;
++            }
++            try (FileOutputStream out = new FileOutputStream(ready)) {
++                out.write("shared-index-v1".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
++                out.getFD().sync();
++            }
++            return true;
++        } catch (Exception e) {
++            Log.e(TAG, "Could not create the game-data name index", e);
++            deleteTree(staged);
++            return false;
++        }
++    }
++
++    private static boolean materializeDirectory(Context context, String relative, File destination,
++                                                int depth, int[] entries) throws IOException {
++        if (depth > MAX_INDEX_DEPTH) throw new IOException("Game-data folder nesting is too deep");
++        try (Cursor c = queryChildren(context, relative)) {
++            if (c == null) throw new IOException("Provider returned no directory listing");
++            int nameCol = c.getColumnIndexOrThrow(SharedGameProvider.COL_NAME);
++            int pathCol = c.getColumnIndexOrThrow(SharedGameProvider.COL_RELATIVE_PATH);
++            int dirCol = c.getColumnIndexOrThrow(SharedGameProvider.COL_IS_DIR);
++            while (c.moveToNext()) {
++                if (++entries[0] > MAX_INDEX_ENTRIES) throw new IOException("Game-data folder has too many entries");
++                String name = c.getString(nameCol);
++                String childRelative = c.getString(pathCol);
++                if (!safeName(name) || childRelative == null) throw new IOException("Provider returned an invalid path");
++                File child = new File(destination, name);
++                if (c.getInt(dirCol) != 0) {
++                    if (!child.mkdir() && !child.isDirectory()) throw new IOException("Cannot create game-data index folder");
++                    if (!materializeDirectory(context, childRelative, child, depth + 1, entries)) return false;
++                } else if (!child.createNewFile() && !child.isFile()) {
++                    throw new IOException("Cannot create game-data index entry");
++                }
++            }
++        }
++        return true;
++    }
++
++    private static boolean safeName(String name) {
++        return name != null && !name.isEmpty() && !".".equals(name) && !"..".equals(name)
++                && name.indexOf('/') < 0 && name.indexOf('\\') < 0 && name.indexOf('\0') < 0;
++    }
++
++    private static Cursor queryChildren(Context context, String relative) {
++        Uri uri = BASE_URI.buildUpon().appendPath("children")
++                .appendQueryParameter("path", relative == null ? "" : relative).build();
++        return context.getContentResolver().query(uri, null, null, null, null);
++    }
++
++    private static Cursor queryStatus(Context context) {
++        Uri uri = BASE_URI.buildUpon().appendPath("status").build();
++        return context.getContentResolver().query(uri, null, null, null, null);
++    }
++
++    /** Called from native runtime; ownership of the detached descriptor transfers to C. */
++    static int openFdForNative(String relative) {
++        Context context = appContext;
++        if (context == null || !safeRelative(relative)) return -1;
++        try {
++            Uri.Builder builder = BASE_URI.buildUpon().appendPath("file");
++            for (String component : relative.split("/")) builder.appendPath(component);
++            ParcelFileDescriptor pfd = context.getContentResolver().openFileDescriptor(builder.build(), "r");
++            return pfd == null ? -1 : pfd.detachFd();
++        } catch (Exception e) {
++            Log.w(TAG, "Unable to open brokered file " + relative + ": " + e.getClass().getSimpleName());
++            return -1;
++        }
++    }
++
++    /** Returns [size bytes, modified milliseconds, directory flag], or null when absent. */
++    static long[] statForNative(String relative) {
++        Context context = appContext;
++        if (context == null || !safeRelative(relative) || relative.isEmpty()) return null;
++        Uri uri = BASE_URI.buildUpon().appendPath("stat")
++                .appendQueryParameter("path", relative).build();
++        try (Cursor c = context.getContentResolver().query(uri, null, null, null, null)) {
++            if (c == null || !c.moveToFirst()) return null;
++            long size = c.getLong(c.getColumnIndexOrThrow(SharedGameProvider.COL_SIZE));
++            long modified = c.getLong(c.getColumnIndexOrThrow(SharedGameProvider.COL_MODIFIED));
++            long directory = c.getInt(c.getColumnIndexOrThrow(SharedGameProvider.COL_IS_DIR));
++            return new long[] { size, modified, directory };
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    private static boolean safeRelative(String relative) {
++        if (relative == null || relative.isEmpty() || relative.startsWith("/")
++                || relative.indexOf('\\') >= 0 || relative.indexOf('\0') >= 0) return false;
++        for (String part : relative.split("/", -1))
++            if (part.isEmpty() || ".".equals(part) || "..".equals(part)) return false;
++        return true;
++    }
++
++    private static void deleteTree(File file) {
++        if (file == null || !file.exists()) return;
++        File[] children = file.listFiles();
++        if (children != null) for (File child : children) deleteTree(child);
++        file.delete();
++    }
++}
+diff --git a/android/app/src/main/java/ch/plum/re2recomp/SharedGameProvider.java b/android/app/src/main/java/ch/plum/re2recomp/SharedGameProvider.java
+new file mode 100644
+index 0000000..7129aaf
+--- /dev/null
++++ b/android/app/src/main/java/ch/plum/re2recomp/SharedGameProvider.java
+@@ -0,0 +1,245 @@
++package ch.plum.re2recomp;
++
++import android.content.ContentProvider;
++import android.content.ContentValues;
++import android.content.Context;
++import android.content.pm.PackageManager;
++import android.database.Cursor;
++import android.database.MatrixCursor;
++import android.net.Uri;
++import android.os.Binder;
++import android.os.Environment;
++import android.os.ParcelFileDescriptor;
++import android.os.Process;
++import android.provider.OpenableColumns;
++
++import java.io.File;
++import java.io.FileNotFoundException;
++import java.io.IOException;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Comparator;
++import java.util.List;
++
++/** Read-only, opt-in broker for this app's own game directory. */
++public final class SharedGameProvider extends ContentProvider {
++    static final String AUTHORITY = "ch.plum.re2recomp.gamedata";
++    static final String READ_PERMISSION = "ch.plum.re2recomp.permission.READ_GAME_DATA";
++    static final String CLONE_PACKAGE = "ch.plum.re2recomp.sharedclone";
++    static final String PREF_SHARE_ENABLED = "share_game_data_enabled";
++
++    static final String COL_NAME = "name";
++    static final String COL_RELATIVE_PATH = "relative_path";
++    static final String COL_IS_DIR = "is_dir";
++    static final String COL_SIZE = OpenableColumns.SIZE;
++    static final String COL_MODIFIED = "modified";
++    private static final String[] CHILD_COLUMNS = {
++            COL_NAME, COL_RELATIVE_PATH, COL_IS_DIR, COL_SIZE, COL_MODIFIED
++    };
++    private volatile File gameRootCache;
++
++    @Override public boolean onCreate() { return true; }
++
++    @Override public Cursor query(Uri uri, String[] projection, String selection,
++                                  String[] selectionArgs, String sortOrder) {
++        enforceCaller();
++        List<String> segments = uri.getPathSegments();
++        if (segments.size() != 1) throw new IllegalArgumentException("Unsupported shared-data query");
++        if ("status".equals(segments.get(0))) return queryStatus();
++        requireSharingEnabled();
++        String path = normalizeRelative(uri.getQueryParameter("path"));
++        if ("children".equals(segments.get(0))) return queryChildren(path);
++        if ("stat".equals(segments.get(0))) return queryStat(path);
++        throw new IllegalArgumentException("Unsupported shared-data query");
++    }
++
++    private Cursor queryChildren(String relative) {
++        File root = requireGameRoot();
++        final File dir;
++        try { dir = resolve(root, relative); }
++        catch (IOException e) { throw new IllegalStateException("Cannot resolve game-data directory", e); }
++        if (!dir.isDirectory()) throw new IllegalArgumentException("Not a game-data directory");
++        File[] files = dir.listFiles();
++        if (files == null) throw new IllegalStateException("Cannot enumerate game-data directory");
++        Arrays.sort(files, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
++        MatrixCursor out = new MatrixCursor(CHILD_COLUMNS, files.length);
++        for (File file : files) {
++            final File safe;
++            try { safe = requireInsideRoot(root, file); }
++            catch (IOException e) { throw new IllegalStateException("Cannot validate a game-data entry", e); }
++            String rel = relative.isEmpty() ? safe.getName() : relative + "/" + safe.getName();
++            boolean directory = safe.isDirectory();
++            out.addRow(new Object[] {
++                    safe.getName(), rel, directory ? 1 : 0,
++                    directory ? 0L : safe.length(), safe.lastModified()
++            });
++        }
++        return out;
++    }
++
++    private Cursor queryStat(String relative) {
++        File root = requireGameRoot();
++        final File file;
++        try { file = resolve(root, relative); }
++        catch (IOException e) { throw new IllegalStateException("Cannot resolve game-data file", e); }
++        if (!file.exists()) throw new IllegalArgumentException("Game-data file not found");
++        MatrixCursor out = new MatrixCursor(CHILD_COLUMNS, 1);
++        boolean directory = file.isDirectory();
++        out.addRow(new Object[] {
++                file.getName(), relative, directory ? 1 : 0,
++                directory ? 0L : file.length(), file.lastModified()
++        });
++        return out;
++    }
++
++    private Cursor queryStatus() {
++        File root = findGameRoot();
++        MatrixCursor out = new MatrixCursor(new String[] { "enabled", "ready" }, 1);
++        Context context = getContext();
++        boolean enabled = context != null && context.getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE)
++                .getBoolean(PREF_SHARE_ENABLED, false);
++        out.addRow(new Object[] { enabled ? 1 : 0, hasRequiredFiles(root) ? 1 : 0 });
++        return out;
++    }
++
++    @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
++        enforceCaller();
++        requireSharingEnabled();
++        if (!"r".equals(mode)) throw new FileNotFoundException("Shared game files are read-only");
++        List<String> segments = uri.getPathSegments();
++        if (segments.size() < 2 || !"file".equals(segments.get(0)))
++            throw new FileNotFoundException("Invalid shared game-data URI");
++        StringBuilder relative = new StringBuilder();
++        for (int i = 1; i < segments.size(); i++) {
++            if (i > 1) relative.append('/');
++            relative.append(segments.get(i));
++        }
++        try {
++            File file = resolve(requireGameRoot(), normalizeRelative(relative.toString()));
++            if (!file.isFile()) throw new FileNotFoundException("Shared game-data file not found");
++            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
++        } catch (IOException | IllegalArgumentException e) {
++            FileNotFoundException wrapped = new FileNotFoundException(e.getMessage());
++            wrapped.initCause(e);
++            throw wrapped;
++        }
++    }
++
++    @Override public String getType(Uri uri) {
++        enforceCaller();
++        requireSharingEnabled();
++        return "application/octet-stream";
++    }
++
++    @Override public Uri insert(Uri uri, ContentValues values) { throw new UnsupportedOperationException("Read-only"); }
++    @Override public int delete(Uri uri, String selection, String[] selectionArgs) { throw new UnsupportedOperationException("Read-only"); }
++    @Override public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) { throw new UnsupportedOperationException("Read-only"); }
++
++    private void enforceCaller() {
++        int uid = Binder.getCallingUid();
++        if (uid == Process.myUid()) return;
++        Context context = getContext();
++        if (context == null || context.checkCallingPermission(READ_PERMISSION) != PackageManager.PERMISSION_GRANTED)
++            throw new SecurityException("The caller lacks the shared-game signature permission");
++        String[] packages = context.getPackageManager().getPackagesForUid(uid);
++        if (packages == null || !Arrays.asList(packages).contains(CLONE_PACKAGE))
++            throw new SecurityException("Only the RE2 shared clone may read game data");
++    }
++
++    private void requireSharingEnabled() {
++        Context context = getContext();
++        if (context == null || !context.getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE)
++                .getBoolean(PREF_SHARE_ENABLED, false))
++            throw new SecurityException("Game-data sharing is disabled in the original app");
++    }
++
++    private File requireGameRoot() {
++        File root = findGameRoot();
++        if (root != null) return root;
++        throw new IllegalStateException("Original RE2 game data is not installed in this app");
++    }
++
++    private File findGameRoot() {
++        File cached = gameRootCache;
++        if (cached != null && cached.isDirectory()) return cached;
++        Context context = getContext();
++        if (context == null) return null;
++        List<File> candidates = new ArrayList<>();
++        File[] external = context.getExternalFilesDirs(null);
++        if (external != null) {
++            for (File dir : external) if (dir != null) candidates.add(new File(dir, "game"));
++        }
++        File[] obb = context.getObbDirs();
++        if (obb != null) candidates.addAll(Arrays.asList(obb));
++        // The user's existing RE2 installation is stored in this app's public media area,
++        // rather than Android/data/.../files/game. Expose it read-only through the broker.
++        File[] media = context.getExternalMediaDirs();
++        if (media != null) {
++            for (File dir : media) {
++                if (dir != null && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(dir)))
++                    candidates.add(new File(new File(dir, "re2shared"), "game"));
++            }
++        }
++        for (File candidate : candidates) {
++            if (hasRequiredFiles(candidate)) {
++                try { gameRootCache = candidate.getCanonicalFile(); }
++                catch (IOException e) { gameRootCache = candidate; }
++                return gameRootCache;
++            }
++        }
++        return null;
++    }
++
++    private static boolean hasRequiredFiles(File dir) {
++        if (dir == null) return false;
++        return hasFileIgnoreCase(dir, GameImporter.MAIN_EXE)
++                && hasFileIgnoreCase(dir, GameImporter.MAIN_PAK);
++    }
++
++    private static boolean hasFileIgnoreCase(File dir, String expected) {
++        File exact = new File(dir, expected);
++        if (exact.isFile()) return true;
++        File[] files = dir.listFiles();
++        if (files == null) return false;
++        for (File file : files) if (file.isFile() && expected.equalsIgnoreCase(file.getName())) return true;
++        return false;
++    }
++
++    private static String normalizeRelative(String path) {
++        if (path == null || path.isEmpty()) return "";
++        if (path.startsWith("/") || path.indexOf('\\') >= 0 || path.indexOf('\0') >= 0)
++            throw new IllegalArgumentException("Invalid relative path");
++        String[] components = path.split("/", -1);
++        for (String component : components) {
++            if (component.isEmpty() || ".".equals(component) || "..".equals(component))
++                throw new IllegalArgumentException("Invalid relative path");
++        }
++        return path;
++    }
++
++    private static File resolve(File root, String relative) throws IOException {
++        File safeRoot = root.getCanonicalFile();
++        File current = safeRoot;
++        if (!relative.isEmpty()) {
++            for (String component : relative.split("/")) {
++                File next = new File(current, component);
++                if (!next.exists()) {
++                    File[] children = current.listFiles();
++                    if (children != null) {
++                        for (File child : children) if (child.getName().equalsIgnoreCase(component)) { next = child; break; }
++                    }
++                }
++                current = next;
++            }
++        }
++        return requireInsideRoot(safeRoot, current);
++    }
++
++    private static File requireInsideRoot(File root, File file) throws IOException {
++        String rootPath = root.getCanonicalPath();
++        String filePath = file.getCanonicalPath();
++        if (!filePath.equals(rootPath) && !filePath.startsWith(rootPath + File.separator))
++            throw new SecurityException("Resolved path escaped the original game folder");
++        return new File(filePath);
++    }
++}
+diff --git a/gfx/dxvk/stereo_present.frag b/gfx/dxvk/stereo_present.frag
+new file mode 100644
+index 0000000..27931df
+--- /dev/null
++++ b/gfx/dxvk/stereo_present.frag
+@@ -0,0 +1,114 @@
++#version 450
++
++layout(constant_id = 1) const bool s_gamma_bound = true;
++
++layout(binding = 0) uniform sampler2D s_image;
++layout(binding = 1) uniform sampler1D s_gamma;
++layout(binding = 2) uniform sampler2D s_depth;
++
++layout(location = 0) out vec4 o_color;
++
++layout(push_constant)
++uniform stereo_present_info_t {
++  ivec2 src_offset;
++  ivec2 dst_offset;
++  ivec2 src_extent;
++  ivec2 dst_extent;
++  vec4 stereo;   // center curve, baseline px, focus depth, disparity cap px
++  ivec4 control; // x: depth debug, y: reversed Z, z: flat-plane fallback
++} args;
++
++float inverse_center_curve(float panel_u, float amount) {
++  if (abs(amount) < 0.00001)
++    return panel_u;
++
++  float b = 1.0 + amount;
++  float discriminant = max(b * b - 4.0 * amount * panel_u, 0.0);
++  return clamp((b - sqrt(discriminant)) / (2.0 * amount), 0.0, 1.0);
++}
++
++vec3 present_color(ivec2 coord) {
++  vec3 color = texelFetch(s_image, coord, 0).rgb;
++  if (s_gamma_bound) {
++    color = vec3(
++      texture(s_gamma, color.r).r,
++      texture(s_gamma, color.g).g,
++      texture(s_gamma, color.b).b);
++  }
++  return color;
++}
++
++void main() {
++  ivec2 dst = ivec2(gl_FragCoord.xy) - args.dst_offset;
++  int left_width = args.dst_extent.x / 2;
++  bool right_eye = dst.x >= left_width;
++  int eye_width = right_eye ? args.dst_extent.x - left_width : left_width;
++  int eye_x = right_eye ? dst.x - left_width : dst.x;
++
++  float panel_u = (float(eye_x) + 0.5) / float(max(eye_width, 1));
++  float v = (float(dst.y) + 0.5) / float(max(args.dst_extent.y, 1));
++  float curve = right_eye ? -args.stereo.x : args.stereo.x;
++  float base_u = inverse_center_curve(panel_u, curve);
++
++  float depth = args.stereo.z;
++  if (args.control.z == 0) {
++    ivec2 depth_size = textureSize(s_depth, 0);
++    ivec2 depth_coord = clamp(
++      ivec2(base_u * float(depth_size.x), v * float(depth_size.y)),
++      ivec2(0), depth_size - ivec2(1));
++    depth = texelFetch(s_depth, depth_coord, 0).r;
++    if (args.control.y != 0)
++      depth = 1.0 - depth;
++  }
++
++  if (args.control.x != 0) {
++    float diagnostic = (depth > 0.9999) ? 1.0 : clamp(1.0 - depth, 0.0, 1.0);
++    o_color = vec4(vec3(diagnostic), 1.0);
++    return;
++  }
++
++  float disparity = args.control.z != 0
++    ? clamp(args.stereo.y * 0.10, 0.0, args.stereo.w)
++    : 0.0;
++  // For a standard perspective projection, depth-buffer values are affine in 1/z.
++  // Their difference from the focus plane therefore gives crossed inverse-depth disparity.
++  if (args.control.z == 0 && depth < 0.9999)
++    disparity = clamp((args.stereo.z - depth) * args.stereo.y,
++                      -args.stereo.w, args.stereo.w);
++
++  // Crossed binocular disparity: near geometry moves toward the nose in each eye.
++  // Fade the shift at each eye boundary to avoid clamped, smeared strips.
++  float eye_sign = right_eye ? -1.0 : 1.0;
++  float signed_shift = eye_sign * disparity / float(max(eye_width, 1));
++  float distance_to_edge = signed_shift >= 0.0 ? 1.0 - panel_u : panel_u;
++  float edge_span = max(abs(signed_shift) * 2.0, 1.0 / float(max(eye_width, 1)));
++  float edge_t = clamp(distance_to_edge / edge_span, 0.0, 1.0);
++  edge_t = edge_t * edge_t * (3.0 - 2.0 * edge_t);
++  float shifted_panel_u = clamp(panel_u + signed_shift * edge_t, 0.0, 1.0);
++  float source_u = inverse_center_curve(shifted_panel_u, curve);
++
++  ivec2 source_coord = args.src_offset + ivec2(
++    source_u * float(args.src_extent.x),
++    v * float(args.src_extent.y));
++  ivec2 source_min = args.src_offset;
++  ivec2 source_max = args.src_offset + args.src_extent - ivec2(1);
++  source_coord = clamp(source_coord, source_min, source_max);
++
++  // Restore a small amount of detail lost to RE Engine TAA/upscaling. Run the
++  // same bounded filter after each eye's reprojection so convergence and SBS
++  // alignment stay unchanged. Clamp every tap to the source image boundary.
++  vec3 center = present_color(source_coord);
++  vec3 west = present_color(clamp(source_coord + ivec2(-1, 0), source_min, source_max));
++  vec3 east = present_color(clamp(source_coord + ivec2(1, 0), source_min, source_max));
++  vec3 north = present_color(clamp(source_coord + ivec2(0, -1), source_min, source_max));
++  vec3 south = present_color(clamp(source_coord + ivec2(0, 1), source_min, source_max));
++  vec3 low = min(center, min(min(west, east), min(north, south)));
++  vec3 high = max(center, max(max(west, east), max(north, south)));
++  vec3 range = high - low;
++  vec3 detail = center - (west + east + north + south) * 0.25;
++  float local_contrast = max(range.r, max(range.g, range.b));
++  float edge_weight = clamp(local_contrast * 3.0, 0.0, 1.0);
++  vec3 sharpened = center + detail * (0.16 * edge_weight);
++  vec3 limit = range * 0.05;
++  o_color = vec4(clamp(sharpened, low - limit, high + limit), 1.0);
++}

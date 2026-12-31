@@ -1,0 +1,23 @@
+{
+  "base_commit": "96e50adcfd3703349a811ef815056522230f6306",
+  "project": "ghosts-recomp-vr-workbench",
+  "scope": [
+    "CMakeLists.txt",
+    "android/app/build.gradle.kts",
+    "runtime/gpu/vulkan/presenter.cpp",
+    "runtime/gpu/vulkan/presenter.h",
+    "runtime/gpu/vulkan/renderer.cpp",
+    "runtime/gpu/vulkan/renderer_draw.cpp",
+    "runtime/gpu/vulkan/renderer_frame.cpp",
+    "runtime/gpu/vulkan/renderer_resolve.cpp",
+    "runtime/gpu/vulkan/renderer_state.h",
+    "runtime/gpu/vulkan/shaders/sharpen.frag",
+    "runtime/gpu/vulkan/shaders/sharpen_shaders.inc",
+    "runtime/gpu/vulkan/sharpen.cpp",
+    "runtime/gpu/vulkan/sharpen.h"
+  ],
+  "license_note": "GPL-3.0; retain AMD shader notices where applicable",
+  "patch_sha256": "4fcfebac89f85f6b2d805fff9fc3db1295b11bc8f665a141ea55faac0f2466a1",
+  "generated_shader_includes": "selected tracked text includes when changed",
+  "runtime_verified": false
+}

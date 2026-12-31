@@ -4,6 +4,14 @@ Métodos reproducibles para diagnosticar y adaptar juegos, ports y reproductores
 
 El repositorio reúne casos de *Resident Evil 7*, *Halo 2*, *Sekiro*, *Left 4 Dead 2*, *Need for Speed: Most Wanted* (2012), *Just Cause 2*, *PES 6*, *Gears of War* en un port Android derivado de Xenia, *God of War II* en un wrapper ARMSX2/Catonix, *God of War III*, *Zelda: Breath of the Wild Recompiled*, DOOM Mobile (*DOOM* 2016) con SBS por reproyección de profundidad, *DOOM Eternal* con ajuste nativo de viewport y un prototipo SBS separado, y *Resident Evil 7 Recompiled* con composición SBS 2.5D. La guía distingue la fusión reportada por el usuario del log de SBS activo, y no presenta estos métodos como render estéreo nativo ni como 6DoF. También cubre *Dark Souls: Remastered* en un presenter Vulkan nativo, clones de YouTube, un análisis no verificado de una publicación sobre *The Last of Us Remastered* para Android y tareas de USB/almacenamiento. Distingue entre cambios configurados, APKs instalados, comportamiento medido y resultados reportados por el usuario. También registra una observación de *God of War Collection* en VitaRT, con el costo geométrico de Stretch explícito, y un caso de *Darkwatch Android* cuya arquitectura se corrigió y cuya afirmación de pantalla completa sigue pendiente de verificación.
 
+## Crear y reproducir una adaptación
+
+Empieza por la [guía de creación de APK y estéreo](docs/creacion-apk-y-estereo.md). Incluye decisiones de arquitectura, compilación, firma, salida SBS, límites de profundidad y aceptación en el visor. Para defectos de render consulta [reparación de shaders](docs/reparacion-shaders.md); para ajustes globales del Fold6, [configuración y reversión](docs/fold6-ajustes-de-sesion.md).
+
+El código de referencia está en [examples/stereo](examples/stereo/). Las herramientas [build_android_variant.py](tools/build_android_variant.py), [compile_shader.py](tools/compile_shader.py) y [android_session_settings.py](tools/android_session_settings.py) registran o aplican operaciones acotadas. La captura local está en [capture_render_state.py](tools/capture_render_state.py) y el diagnóstico de Termux en [fold6-doctor.sh](tools/fold6-doctor.sh). El shader es una referencia de reproyección 2.5D: necesita integración en el presentador del port.
+
+Para recuperar cambios locales concretos, consulta los [parches de referencia y sus commits base](patches/README.md). Incluyen manifiestos de integridad y avisos de licencia; no equivalen a builds verificadas.
+
 ## Qué contiene
 
 - Un método de diagnóstico por capas para actividad, ventana, superficie, viewport, controles y contenido.
@@ -36,6 +44,7 @@ La adaptación de escala siempre tiene un costo cuando la imagen y el panel tien
 
 ## Documentación
 
+- [Inventario de proyectos y estado de evidencia](docs/estado-de-proyectos.md)
 - [Informe técnico de casos y método reproducible](skills/android-foldable-game-media/references/case-study.md)
 - [Skill para agentes de IA](skills/android-foldable-game-media/SKILL.md)
 - [Matriz de decisión por arquitectura](skills/android-foldable-game-media/references/decision-matrix.md)
@@ -50,6 +59,7 @@ La adaptación de escala siempre tiene un costo cuando la imagen y el panel tien
 - [DOOM 2016 SBS en Magic V2 y visor Shinecon: método, perfiles y evidencia](skills/android-foldable-game-media/references/doom-2016-sbs-stereo-magic-v2.md)
 - [Método SBS/VR reproducible para DOOM (2016), DOOM Eternal y RE7](docs/vr-sbs-shinecon-reproducible-method.md)
 - [Guías de usuario y Releases experimentales SBS/VR](docs/releases/README.md)
+- [Publicar y verificar APKs en GitHub Releases](skills/android-apk-github-release/SKILL.md)
 - [Caso RE7 SBS 2.5D y ajuste óptico Shinecon](skills/android-foldable-game-media/references/re7-stereo-vr-shinecon-magic-v2.md)
 - [Plantilla de evidencia para ensayos SBS/VR](templates/stereo-evidence.yaml)
 - [Caso técnico DOOM Eternal en Magic V2: viewport y SBS](docs/doom-eternal-magic-v2.md)
